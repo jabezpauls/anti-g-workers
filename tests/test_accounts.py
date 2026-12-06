@@ -90,6 +90,7 @@ def test_exhausted_mark_persists_and_expires(tmp_path) -> None:
     again = router(tmp_path, {"main": make_usage(90, 90), "b": make_usage(10, 10)})
     assert again.pick("gemini-4-hydrogen-high")[0].name == "b"   # main is remembered as exhausted
     again.clear_exhausted("main")
+    again.prefetch(fresh=True)                       # the cached 0% reading from before would otherwise still count
     assert again.pick("gemini-4-hydrogen-high")[0].name == "main"
 
 
@@ -171,3 +172,36 @@ def test_quota_on_one_account_moves_the_task_to_the_other(agw_env: AgwEnv, monke
 def router_state(tmp_path: pathlib.Path) -> str:
     path = tmp_path / "state" / "accounts.json"
     return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def test_usage_is_cached_on_disk_and_fetched_in_parallel(tmp_path) -> None:
+    calls: list[float] = []
+
+    def slow(argv: list[str]) -> acc.Usage:
+        calls.append(time.time())
+        time.sleep(0.4)
+        return make_usage(50, 50)
+    accounts = [acc.Account("main"), acc.Account("b", "/h/b")]
+    state = tmp_path / "s.json"
+    kw = dict(floor=5, ttl=60, state_path=state, fetch=slow, now=time.time)
+    t0 = time.time()
+    acc.Router(accounts, ["agy"], **kw).statuses("gemini-4-hydrogen-high")
+    assert time.time() - t0 < 0.7                    # two 0.4s reads ran at the same time, not 0.8s in a row
+    assert len(calls) == 2
+    acc.Router(accounts, ["agy"], **kw).statuses("gemini-4-hydrogen-high")      # a new process: served from disk
+    assert len(calls) == 2
+
+
+def test_concurrent_picks_share_one_fetch_per_account(tmp_path) -> None:
+    calls: list[int] = []
+
+    def slow(argv: list[str]) -> acc.Usage:
+        calls.append(1)
+        time.sleep(0.3)
+        return make_usage(50, 50)
+    r = acc.Router([acc.Account("main")], ["agy"], floor=5, ttl=60, state_path=tmp_path / "s.json", fetch=slow,
+                   now=time.time)
+    threads = [threading.Thread(target=lambda: r.pick("gemini-4-hydrogen-high")) for _ in range(5)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert len(calls) == 1

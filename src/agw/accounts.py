@@ -15,6 +15,7 @@ import pathlib
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from typing import Any
 
@@ -141,23 +142,30 @@ class Router:
         self._now = now
         self._lock = threading.Lock()
         self._usage: dict[str, Usage] = {}
+        self._fetch_locks: dict[str, threading.Lock] = {}
 
-    # ---- persistent state --------------------------------------------------------------------------------------
-    def _load(self) -> dict[str, float]:
+    # ---- persistent state (shared by every agw process: exhausted marks and the usage cache) ---------------------
+    def _state(self) -> dict[str, Any]:
         try:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
-            return {k: float(v) for k, v in data.get("exhausted", {}).items()}
-        except (OSError, ValueError, AttributeError, TypeError):
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
             return {}
 
-    def _save(self, exhausted: dict[str, float]) -> None:
+    def _write_state(self, state: dict[str, Any]) -> None:
         try:
             self.state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_path.with_name(f".{self.state_path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"exhausted": exhausted}, indent=2) + "\n", encoding="utf-8")
+            tmp = self.state_path.with_name(f".{self.state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
             os.replace(tmp, self.state_path)
         except OSError:
             pass
+
+    def _load(self) -> dict[str, float]:
+        try:
+            return {k: float(v) for k, v in self._state().get("exhausted", {}).items()}
+        except (ValueError, AttributeError, TypeError):
+            return {}
 
     def exhausted_until(self, name: str) -> float:
         until = self._load().get(name, 0.0)
@@ -174,34 +182,72 @@ class Router:
                 until = reset
         until = until or self._now() + FALLBACK_EXHAUSTED_SECONDS
         with self._lock:
-            state = {k: v for k, v in self._load().items() if v > self._now()}
-            state[name] = until
-            self._save(state)
+            state = self._state()
+            state["exhausted"] = {k: v for k, v in self._load().items() if v > self._now()} | {name: until}
+            self._write_state(state)
         return until
 
     def clear_exhausted(self, name: str | None = None) -> None:
         with self._lock:
-            state = {} if name is None else {k: v for k, v in self._load().items() if k != name}
-            self._save(state)
+            state = self._state()
+            state["exhausted"] = {} if name is None else {k: v for k, v in self._load().items() if k != name}
+            self._write_state(state)
 
-    # ---- usage -------------------------------------------------------------------------------------------------
-    def _get_usage(self, account: Account, fresh: bool = False) -> Usage:
+    # ---- usage: memory cache, then disk cache, then one `agy usage` call per account --------------------------------
+    def _cached(self, name: str) -> Usage | None:
         with self._lock:
-            cached = self._usage.get(account.name)
-            if cached is not None and not fresh and self._now() - cached.fetched < self.ttl:
-                return cached
-        usage = self._fetch(account.agy_argv(self.agy_path))
-        usage.fetched = self._now()
+            mem = self._usage.get(name)
+        if mem is not None and self._now() - mem.fetched < self.ttl:
+            return mem
+        raw = self._state().get("usage", {}).get(name)
+        if isinstance(raw, dict):
+            try:
+                disk = Usage(signed_in=bool(raw["signed_in"]), error=str(raw.get("error", "")),
+                             rows=list(raw.get("rows", [])), fetched=float(raw["fetched"]))
+            except (KeyError, TypeError, ValueError):
+                return None
+            if self._now() - disk.fetched < self.ttl:
+                with self._lock:
+                    self._usage[name] = disk
+                return disk
+        return None
+
+    def _get_usage(self, account: Account, fresh: bool = False) -> Usage:
+        if not fresh and (hit := self._cached(account.name)) is not None:
+            return hit
+        with self._fetch_locks.setdefault(account.name, threading.Lock()):     # one fetch per account at a time
+            if not fresh and (hit := self._cached(account.name)) is not None:   # another thread just did it
+                return hit
+            usage = self._fetch(account.agy_argv(self.agy_path))
+            usage.fetched = self._now()
         with self._lock:
             self._usage[account.name] = usage
+            state = self._state()
+            if usage.signed_in and not usage.error:                      # never cache failures
+                state.setdefault("usage", {})[account.name] = {
+                    "fetched": usage.fetched, "signed_in": usage.signed_in, "error": "", "rows": usage.rows}
+            else:
+                state.get("usage", {}).pop(account.name, None)
+            self._write_state(state)
         return usage
+
+    def prefetch(self, fresh: bool = False) -> None:
+        """Read every account's usage at the same time: one `agy usage` takes seconds, so doing them one after
+        another is what made this slow."""
+        if len(self.accounts) < 2:
+            for account in self.accounts:
+                self._get_usage(account, fresh=fresh)
+            return
+        with ThreadPoolExecutor(max_workers=len(self.accounts)) as pool:
+            list(pool.map(lambda a: self._get_usage(a, fresh=fresh), self.accounts))
 
     # ---- choosing ----------------------------------------------------------------------------------------------
     def statuses(self, model: str, fresh: bool = False) -> list[Status]:
+        self.prefetch(fresh=fresh)
         exhausted = self._load()
         out: list[Status] = []
         for account in self.accounts:
-            usage = self._get_usage(account, fresh=fresh)
+            usage = self._get_usage(account)
             until = exhausted.get(account.name, 0.0)
             until = until if until > self._now() else 0.0
             head, _weekly, binding = usage.headroom(model) if usage.signed_in else (None, None, "")
@@ -224,7 +270,12 @@ class Router:
         Rule: among eligible accounts take the one with the most headroom; accounts within CLOSE_POINTS of the
         best are tied, and the tie goes to the sooner weekly reset (use it before it is lost), then config order.
         If every account is below the floor, the best of them is still used rather than refusing to run."""
-        candidates = [s for s in self.statuses(model) if s.account.name not in exclude and s.usage.signed_in
+        return self.choose(self.statuses(model), model, exclude)
+
+    def choose(self, statuses: list[Status], model: str,
+               exclude: set[str] | frozenset[str] = frozenset()) -> tuple[Account, str] | None:
+        """The pick rule applied to already-read statuses (no further `agy usage` calls)."""
+        candidates = [s for s in statuses if s.account.name not in exclude and s.usage.signed_in
                       and not s.exhausted_until]
         if not candidates:
             return None

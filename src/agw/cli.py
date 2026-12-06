@@ -443,7 +443,7 @@ def _router(config: Config) -> Router:
     if not config.accounts:
         raise _fail("no accounts configured; add [accounts.NAME] sections to your agw config (see README)", EXIT_USAGE)
     accounts = [Account(n, h) for n, h in config.accounts.items()]
-    return Router(accounts, config.agy_path, floor=config.quota_floor, ttl=0)
+    return Router(accounts, config.agy_path, floor=config.quota_floor, ttl=config.usage_ttl_seconds)
 
 
 def _reset_text(epoch: float | None) -> str:
@@ -473,8 +473,8 @@ def cmd_accounts(args: argparse.Namespace) -> int:
         router.clear_exhausted(args.name)
         _emit("cleared the exhausted marks" + (f" for {args.name}" if args.name else "") + "\n")
         return EXIT_OK
-    statuses = router.statuses(config.model, fresh=True)
-    chosen = router.pick(config.model)
+    statuses = router.statuses(config.model, fresh=args.fresh)      # all accounts are read at the same time
+    chosen = router.choose(statuses, config.model)
     rows = [f"{'account':<10} {'state':<14} {'5h left':>7} {'weekly':>7}  {'resets (5h / weekly)':<22} next"]
     for st in statuses:
         five = next((r for r in st.usage.rows if r["window"] == "five_hour"
@@ -633,14 +633,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if config is not None and config.accounts:
         if len(config.accounts) < 2:
             add("warn", "accounts", "only one account configured; routing needs two")
+        present = [Account(n, h) for n, h in config.accounts.items() if not h or os.path.isdir(h)]
         for name, home in config.accounts.items():
             if home and not os.path.isdir(home):
                 add("warn", f"account {name}", f"{home} does not exist yet; run: agw accounts login {name}")
-            elif args.live:
-                usage = Router([Account(name, home)], config.agy_path, ttl=0).statuses(config.model)[0].usage
-                add("ok" if usage.signed_in and usage.rows else "warn", f"account {name}",
-                    "signed in" if usage.signed_in and usage.rows else (usage.error or "not signed in")
-                    + f"; run: agw accounts login {name}")
+        if args.live and present:
+            statuses = {st.account.name: st for st in
+                        Router(present, config.agy_path, ttl=config.usage_ttl_seconds).statuses(config.model)}
+            for acct in present:
+                usage = statuses[acct.name].usage
+                good = usage.signed_in and bool(usage.rows)
+                add("ok" if good else "warn", f"account {acct.name}",
+                    "signed in" if good else (usage.error or "not signed in") + f"; run: agw accounts login {acct.name}")
     _emit("\n".join(lines) + "\n")
     return EXIT_ENV if failed else EXIT_OK
 
@@ -723,6 +727,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    "`login NAME` signs an account in (interactive). `reset [NAME]` clears exhausted marks.")
     p.add_argument("action", nargs="?", default="status", choices=("status", "login", "reset"))
     p.add_argument("name", nargs="?", help="account name (login, reset)")
+    p.add_argument("--fresh", action="store_true", help="ignore the cached usage (up to usage_ttl_seconds old) and re-read")
     p.set_defaults(func=cmd_accounts)
 
     p = sub.add_parser("doctor", help="check the environment")
