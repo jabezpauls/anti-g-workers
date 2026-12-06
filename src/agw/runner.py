@@ -23,12 +23,13 @@ from typing import Any
 from agw.agy import build_argv, build_settings, parse_stream, run_agy
 from agw.brief import effective_accept, render_brief
 from agw.config import worktree_dir_problem
+from agw.live import STEER_MARKER, Inbox
 from agw.gitops import (GitError, RepoInfo, add_worktree, checkout_paths, commit_all, delete_branch, diff_snapshots,
                         diffstat, dirty_paths, git, list_branches, prune_worktrees, remove_worktree, resolve_base,
                         snapshot_tree, worktree_changes, write_patch)
 from agw.models import (BRANCH_SWITCHED, AgyOutcome, DENY_RULE_DROPPED, DIRTY_BASE, EXIT_ENV, EXIT_INTERRUPTED, EXIT_OK, EXIT_TASKS_FAILED,
-                        EXIT_USAGE, KILL_GRACE_SECONDS, MAIN_TREE_CHANGED, MAX_RUNS_LISTED, MAX_TRANSIENT_RETRIES,
-                        REPORT_SCHEMA, SNAPSHOT_BASE_LABEL, STALE_RUN_HOURS_WINDOWS, TRANSIENT_RETRY_DELAY_SECONDS,
+                        EXIT_USAGE, KILL_GRACE_SECONDS, MAIN_TREE_CHANGED, MAX_RUNS_LISTED, MAX_STEERS, MAX_TRANSIENT_RETRIES,
+                        REPORT_SCHEMA, SNAPSHOT_BASE_LABEL, STALE_RUN_HOURS_WINDOWS, STEERED, TRANSIENT_RETRY_DELAY_SECONDS,
                         AcceptResult, Config, DiffStat, Flag, RunResult, Task, TaskResult, TaskSet,
                         to_jsonable)
 from agw.summary import fmt_duration, render_summary
@@ -590,12 +591,44 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     events_path, stderr_path = str(task_dir / "events.ndjson"), str(task_dir / "agy.stderr.txt")
 
     retries = 0
+    steers: list[str] = []                # what the user told this worker mid-run (agw say)
+    inbox = Inbox(task_dir)
     earlier: list[AgyOutcome] = []        # failed attempts that were retried: their evidence still counts
     res.worker_ran = True
     while True:
+        steered: list[str] = []
         exit_code, hard_killed, cancelled = run_agy(
-            argv, brief, wt, events_path, stderr_path, timeout + KILL_GRACE_SECONDS, ctx.cancel, env)
+            argv, brief, wt, events_path, stderr_path, timeout + KILL_GRACE_SECONDS, ctx.cancel, env,
+            poll=inbox.poll, steered=steered if len(steers) < MAX_STEERS else None)
         outcome = parse_stream(events_path, stderr_path, exit_code, hard_killed, cancelled)
+        if steered:
+            # The user redirected this worker: keep the interrupted segment as evidence, then resume its
+            # conversation with the new instruction (or, if it never got far enough to have one, restart).
+            steers.append(steered[0])
+            earlier.append(outcome)
+            kept = f"events.s{len(steers)}.ndjson"
+            try:
+                os.replace(events_path, str(task_dir / kept))
+                os.replace(stderr_path, str(task_dir / f"agy.stderr.s{len(steers)}.txt"))
+                with open(task_dir / kept, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"event": STEER_MARKER, "text": steered[0]}, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+            with open(task_dir / "steer.log", "a", encoding="utf-8") as fh:
+                fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}  {steered[0]}\n")
+            _say(ctx, f"[agw] {task.id} steered")
+            conv = next((o.conversation_id for o in reversed(earlier) if o.conversation_id), "")
+            note = ("The user interrupted you with a new instruction. Your previous turn was stopped, and any command "
+                    "you were running was killed. Instruction from the user:\n\n" + steered[0] + "\n\n"
+                    "Carry on with the same task while following this instruction, and finish with the same "
+                    "structured report as before.")
+            if conv:
+                argv = build_argv(cfg.agy_path, res.model, ctx.schema_path, settings, timeout, cfg.sandbox) + [
+                    "--conversation", conv]
+                brief = note
+            else:
+                brief = brief + "\n\n" + note
+            continue
         if (outcome.retryable and outcome.kind not in ("ok", "timeout", "auth", "interrupted")
                 and retries < MAX_TRANSIENT_RETRIES):
             retries += 1
@@ -637,7 +670,8 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
                                         cancel=ctx.cancel)
     res.accept = accept_results or []
 
-    res.flags = task_flags(
+    steer_flag = [Flag(STEERED, f"redirected {len(steers)}x by user: {_first_line(steers[-1])[:80]}")] if steers else []
+    res.flags = steer_flag + task_flags(
         task=task, worktree=wt, worktree_base=cfg.worktree_dir, temp_root=ctx.temp_root, brain_dir=ctx.brain_dir,
         changes=changes, tool_calls=all_calls, report=report, diff=res.diff,
         worker_ran_ok=outcome.kind == "ok", accept_count=len(accept), branch_switched=switched)

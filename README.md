@@ -208,6 +208,22 @@ AGW_TASKS
 
 Tasks in one run execute in parallel, so they must be independent. Put dependent work in a later run.
 
+## Watching and steering workers (fork addition)
+
+Workers are visible while they run, and you can change course without waiting for the summary.
+
+| command | what it does |
+|---|---|
+| `agw ps [--all]` | one row per worker: state, idle time, what it is doing now. `--line` prints one compact line for a status bar (empty when idle) |
+| `agw watch [RUN [TASK]] [--once]` | follow the live feed in plain text (tool calls, command results, what the worker says). Follows until every watched task finishes |
+| `agw dash [RUN [TASK]]` | full-screen curses view: tasks on the left, the selected worker's feed on the right. `s` redirect, `x` stop, PgUp/PgDn scroll, `q` quit |
+| `agw say RUN TASK MESSAGE...` | redirect a running worker (see below) |
+| `agw stop RUN TASK` | stop one worker; the rest of the run continues |
+
+How a redirect works (verified against agy 1.5.24): a message sent to a worker that is mid-turn is queued by agy and only applied after the turn ends, so agw does not rely on that. `agw say` writes to the task's `inbox.ndjson`; the runner sees it within about 0.2 s, stops the worker's process group (a command it was running is killed), keeps the interrupted segment as `events.sN.ndjson`, and starts agy again with `--conversation <id>` and your message, so the worker keeps everything it had learned. At most 5 redirects per task. The task result carries the info flag `STEERED`: the diff may no longer match the original brief, so read it.
+
+Inside Claude Code: `/ag-workers:watch` prints the current state; `! agw watch last` streams the feed into the session; the delegate skill tells you the commands as soon as a run starts and can follow a run with the Monitor tool.
+
 ## Configuration
 
 Config is merged in this order, and later wins (lists are replaced, not merged):

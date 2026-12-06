@@ -23,7 +23,7 @@ Delegate a task only if ALL of these hold:
 
 Good candidates: mechanical edits across many files, tests for existing code, implementing a function whose interface you have fixed, boilerplate, docs, exploring a large codebase, summarizing modules, finding usages, investigating a failing test.
 
-Keep the work yourself when: you already know the small change (a brief would cost more), design questions or ambiguity remain, it is security-sensitive (auth, crypto, permissions, secrets), it needs the user's input, or it spans most of the codebase.
+Keep the work yourself when: you already know the small change (a brief would cost more), design questions or ambiguity remain, it needs the user's input, or it spans most of the codebase. Never delegate security-sensitive or irreversible work: auth, crypto or keys, permissions, tenancy, secrets, payments, database migrations, data deletion, deploys. Those stay with you and the user.
 
 Use `"mode": "read"` (the default) for exploration: file-writing tools are disabled and the `findings` are the result. Use `"mode": "edit"` for code changes. Tasks in one run execute in parallel, so they must be independent and must not edit the same files. Put dependent work in a later run.
 
@@ -75,6 +75,12 @@ agw run - <<'AGW_TASKS'
 }
 AGW_TASKS
 ```
+
+As soon as the run has started, tell the user how to watch it, with the real run id (run `agw ps` once to get it):
+- `agw dash` in another terminal: full-screen, pick a worker, see its live feed, press `s` to redirect it or `x` to stop it.
+- `agw watch` for a plain live feed, or `! agw watch last` inside this session.
+- `agw say <run> <task> "<what to do differently>"` redirects one worker: it is interrupted within a second and resumes its own conversation with the message (a command it was running is killed). `agw stop <run> <task>` stops one worker and leaves the others running.
+To follow along yourself without polling, start `agw watch last` with the Monitor tool when it is available; each line it prints arrives as a notification. A run whose workers were redirected shows the flag `STEERED`: read that task's diff before trusting it, because it no longer matches the original brief exactly.
 
 While it runs, don't edit files the workers are working on, and don't redo their work.
 

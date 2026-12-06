@@ -21,6 +21,7 @@ from agw import __version__, runner
 from agw.agy import check_available, live_check, parse_stream
 from agw.config import (PROJECT_CONFIG_NAME, ConfigError, default_worktree_dir, load_config, render_config,
                         user_config_path, worktree_dir_problem)
+from agw import live
 from agw.gitops import GitError, RepoInfo, apply_patch, repo_info
 from agw.models import (EXIT_ENV, EXIT_INTERRUPTED, EXIT_OK, EXIT_TASKS_FAILED, EXIT_USAGE, Config, task_result_from_dict,
                         to_jsonable)
@@ -324,6 +325,117 @@ def cmd_clean(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ---- live view and control (ps, watch, dash, say, stop) -----------------------------------------------------------
+
+def _run_alive(repo: RepoInfo, run_id: str) -> bool:
+    return runner.is_run_alive(runner.load_run(repo, run_id))
+
+
+def _live_runs(repo: RepoInfo, include_latest: bool) -> list[str]:
+    """Ids of the runs that are running now; with `include_latest`, the newest run when none is."""
+    names = runner._run_names(repo)
+    alive = [n for n in names if _run_alive(repo, n)]
+    return alive or (names[:1] if include_latest else [])
+
+
+def cmd_ps(args: argparse.Namespace) -> int:
+    repo = _repo()
+    lines: list[str] = []
+    all_rows: list[dict] = []
+    for run_id in _live_runs(repo, include_latest=args.all):
+        run_dir = runner.runs_root(repo) / run_id
+        rows = live.task_states(run_dir, _run_alive(repo, run_id))
+        all_rows.extend(rows)
+        for r in rows:
+            idle = live.fmt_idle(r["idle"])
+            last = r["last"] if r["state"] == "running" else ""
+            lines.append(f"{run_id}  {r['id']:<22} {r['state']:<9} {idle:>5}  {last}".rstrip())
+    if args.line:
+        _emit(live.status_line(all_rows) + ("\n" if all_rows else ""))
+        return EXIT_OK
+    _emit("\n".join(lines) + "\n" if lines else "no workers running\n")
+    return EXIT_OK
+
+
+def _pick_run_dir(repo: RepoInfo, run: str | None):
+    run_id = _resolve_run(repo, run or "last")
+    return run_id, runner.runs_root(repo) / run_id
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    repo = _repo()
+    run_id, run_dir = _pick_run_dir(repo, args.run)
+    rows = live.task_states(run_dir, _run_alive(repo, run_id))
+    ids = [r["id"] for r in rows]
+    if args.task:
+        if args.task not in ids:
+            raise _fail(f"unknown task '{args.task}' in run {run_id}", EXIT_USAGE)
+        ids = [args.task]
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    followers = {tid: live.Follower(run_dir / tid) for tid in ids}
+    width = max((len(t) for t in ids), default=0)
+
+    def show(tid: str, line: str) -> None:
+        tag, _, text = line.partition("\t")
+        prefix = f"{tid:<{width}} | " if len(ids) > 1 else ""
+        _emit(prefix + live.paint(tag, f"{tag:<12} {text}", color) + "\n")
+
+    try:
+        while True:
+            for tid, follower in followers.items():
+                for line in follower.poll():
+                    show(tid, line)
+            if args.once:
+                return EXIT_OK
+            states = live.task_states(run_dir, _run_alive(repo, run_id))
+            if all(r["state"] not in ("running", "pending") for r in states if r["id"] in ids):
+                for tid, follower in followers.items():          # one last read after the final event
+                    for line in follower.poll():
+                        show(tid, line)
+                _emit("-- all watched tasks finished --\n")
+                return EXIT_OK
+            threading.Event().wait(0.5)
+    except KeyboardInterrupt:
+        return EXIT_OK
+
+
+def cmd_dash(args: argparse.Namespace) -> int:
+    if not sys.stdout.isatty():
+        raise _fail("agw dash needs a terminal; use `agw watch` for plain output", EXIT_USAGE)
+    repo = _repo()
+    run_id, run_dir = _pick_run_dir(repo, args.run)
+    return live.dash(run_dir, lambda: _run_alive(repo, run_id), args.task)
+
+
+def _control_target(args: argparse.Namespace) -> tuple[str, str]:
+    repo = _repo()
+    run_id = _resolve_run(repo, args.run)
+    task_dir = _task_dir(repo, run_id, args.task)
+    if os.path.isfile(os.path.join(task_dir, "result.json")):
+        raise _fail(f"task {args.task} has already finished", EXIT_USAGE)
+    if not _run_alive(repo, run_id):
+        raise _fail(f"run {run_id} is not running", EXIT_USAGE)
+    return run_id, task_dir
+
+
+def cmd_say(args: argparse.Namespace) -> int:
+    text = " ".join(args.message).strip()
+    if not text:
+        raise _fail("empty message", EXIT_USAGE)
+    run_id, task_dir = _control_target(args)
+    live.send_control(task_dir, "steer", text)
+    _emit(f"sent to {args.task} (run {run_id}). The worker is interrupted within a second and resumes its "
+          "conversation with your message; a command it was running is killed.\n")
+    return EXIT_OK
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    run_id, task_dir = _control_target(args)
+    live.send_control(task_dir, "stop")
+    _emit(f"stop sent to {args.task} (run {run_id}); the other tasks keep running\n")
+    return EXIT_OK
+
+
 # ---- config --------------------------------------------------------------------------------------------------------
 
 def _repo_or_none() -> RepoInfo | None:
@@ -503,6 +615,34 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true",
                    help="with RUN or --all: also remove runs that look alive (warns on stderr)")
     p.set_defaults(func=cmd_clean)
+
+    p = sub.add_parser("ps", help="list running workers and what each is doing now",
+                       description="Show the workers of the running run(s) in this repository.")
+    p.add_argument("--all", action="store_true", help="when nothing is running, show the newest run instead")
+    p.add_argument("--line", action="store_true", help="one compact line for a status bar (empty when idle)")
+    p.set_defaults(func=cmd_ps)
+
+    p = sub.add_parser("watch", help="follow what workers are doing, live (plain text)")
+    p.add_argument("run", nargs="?", help="run id, or 'last' (default)")
+    p.add_argument("task", nargs="?", help="only this task")
+    p.add_argument("--once", action="store_true", help="print what happened so far and exit")
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("dash", help="full-screen dashboard: pick a worker, watch it, redirect or stop it")
+    p.add_argument("run", nargs="?", help="run id, or 'last' (default)")
+    p.add_argument("task", nargs="?", help="task to select first")
+    p.set_defaults(func=cmd_dash)
+
+    p = sub.add_parser("say", help="redirect a running worker: it is interrupted and resumes with your message")
+    p.add_argument("run", help="run id, or 'last'")
+    p.add_argument("task", help="task id")
+    p.add_argument("message", nargs="+", help="what the worker should do differently")
+    p.set_defaults(func=cmd_say)
+
+    p = sub.add_parser("stop", help="stop one running worker (the rest of the run continues)")
+    p.add_argument("run", help="run id, or 'last'")
+    p.add_argument("task", help="task id")
+    p.set_defaults(func=cmd_stop)
 
     p = sub.add_parser("doctor", help="check the environment")
     p.add_argument("--live", action="store_true", help="also make one real, tiny agy call")
