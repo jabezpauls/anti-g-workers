@@ -237,7 +237,7 @@ def test_render_config(isolated, tmp_path):
     text = render_config(cfg)
     assert text.endswith("\n")
     lines = text.splitlines()
-    assert len(lines) == 11
+    assert len(lines) == 14
     assert [ln.split(" = ", 1)[0] for ln in lines] == list(CONFIG_KEYS)
     by_key = {ln.split(" = ", 1)[0]: ln for ln in lines}
     assert by_key["model"] == f'model = "m1"  # {isolated}'

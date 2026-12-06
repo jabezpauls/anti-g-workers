@@ -105,6 +105,9 @@ class Config:
     deny_write: list[str] = field(default_factory=lambda: ["~/.ssh", "~/.gnupg", "~/.aws"])
     agy_path: list[str] = field(default_factory=lambda: ["agy"])
     worktree_dir: str = ""
+    accounts: dict[str, str] = field(default_factory=dict)   # name -> isolated HOME ("" = the normal login); see accounts.py
+    quota_floor: int = 5                     # an account with less than this % left (5h or weekly) is skipped
+    usage_ttl_seconds: int = 60              # how long a `agy usage` reading is reused
     sources: dict[str, str] = field(default_factory=dict)   # key -> "default" | "<file path>" | "env" | "cli"
 
 
@@ -211,6 +214,7 @@ class TaskResult:
     usage: dict[str, int] = field(default_factory=dict)
     task_dir: str = ""
     worker_ran: bool = False                 # True if agy was started for this task
+    account: str = ""                        # which Google login ran it ("" when only one is configured)
 
 
 @dataclass

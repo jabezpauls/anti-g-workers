@@ -224,6 +224,26 @@ How a redirect works (verified against agy 1.5.24): a message sent to a worker t
 
 Inside Claude Code: `/ag-workers:watch` prints the current state; `! agw watch last` streams the feed into the session; the delegate skill tells you the commands as soon as a run starts and can follow a run with the Monitor tool.
 
+## Two or more Google accounts (fork addition)
+
+Workers can be routed across several Antigravity logins, so when one account's quota runs out the task moves to another.
+
+```toml
+# ~/.config/agw/config.toml
+quota_floor = 5            # skip an account with less than this % left (5h or weekly window)
+usage_ttl_seconds = 60
+
+[accounts.main]            # your normal login, no isolation
+[accounts.b]
+home = "~/.agy-accounts/b" # an isolated login, created by `agw accounts login b`
+```
+
+- `agw accounts` shows every account's five-hour and weekly remaining, when they reset, and which one gets the next task. `agw accounts login NAME` signs an isolated account in (interactive: agy prints a URL, you sign in in a browser). `agw accounts reset [NAME]` clears "exhausted" marks.
+- **Routing rule** (per task, per model family): read `agy usage` for each account, ignore accounts that are signed out, marked exhausted or below the floor, take the one with the most headroom (the lower of the five-hour and weekly numbers). Accounts within 10 points of the best are tied, and the tie goes to the sooner weekly reset so quota is used before it is lost. If every account is below the floor the fullest one is still used.
+- **Failover:** if a worker hits a quota error, that account is remembered as exhausted until its window resets (kept in `~/.cache/agw/accounts.json`), and the task restarts on the next best account from its original brief plus any redirects. A conversation belongs to one account, so it cannot be resumed on another. The summary shows `via <account>`; the task directory keeps `account.log` and the abandoned `events.qN.ndjson`.
+- **Isolation:** `bin/agw-isolate` runs agy with its own `HOME`, its own D-Bus session and its own private keyring under the account's folder (agy keeps its login in the desktop keyring, not in `HOME`, so a different `HOME` alone does not separate accounts; this was verified). Your main login is invisible there and a login there never touches it. git, docker and caches still use your real ones. Needs `dbus-run-session`, `gnome-keyring-daemon` and bash.
+- **What agw never does:** it only launches the official `agy`, never reads or copies a credential or token, and never talks to a Google API. You sign each account in yourself. Whether Google's terms allow rotating between accounts to extend usage is your call to make; agw does not hide anything from Google.
+
 ## Configuration
 
 Config is merged in this order, and later wins (lists are replaced, not merged):
@@ -246,6 +266,9 @@ A missing file is fine. The environment variable `AGW_AGY`, if set, replaces `ag
 | `accept_timeout_seconds` | int | `600` | 10-7200; per acceptance command |
 | `setup` | list of strings | `[]` | shell commands run in each new worktree before the worker starts |
 | `deny_write` | list of strings | `["~/.ssh", "~/.gnupg", "~/.aws"]` | extra paths that file tools may not write (`~` expanded; relative paths resolve against the directory of the config file that set them); added to the built-in deny of the main root and your other checkouts |
+| `accounts` | tables | `{}` | `[accounts.NAME]` with optional `home`; at least two enable routing |
+| `quota_floor` | int | `5` | 0-50 |
+| `usage_ttl_seconds` | int | `60` | 0-3600 |
 | `agy_path` | string or list of strings | `"agy"` | executable, or argv prefix |
 | `worktree_dir` | string | `""` | `""` means `<system temp dir>/agw-<user>`; `~` expanded; a relative path resolves against the directory of the config file that set it. Created with mode 0700 and checked (see the safety model) |
 

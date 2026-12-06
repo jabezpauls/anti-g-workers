@@ -22,6 +22,7 @@ from agw.agy import check_available, live_check, parse_stream
 from agw.config import (PROJECT_CONFIG_NAME, ConfigError, default_worktree_dir, load_config, render_config,
                         user_config_path, worktree_dir_problem)
 from agw import live
+from agw.accounts import ISOLATE_BIN, Account, Router
 from agw.gitops import GitError, RepoInfo, apply_patch, repo_info
 from agw.models import (EXIT_ENV, EXIT_INTERRUPTED, EXIT_OK, EXIT_TASKS_FAILED, EXIT_USAGE, Config, task_result_from_dict,
                         to_jsonable)
@@ -436,6 +437,68 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ---- accounts ------------------------------------------------------------------------------------------------------
+
+def _router(config: Config) -> Router:
+    if not config.accounts:
+        raise _fail("no accounts configured; add [accounts.NAME] sections to your agw config (see README)", EXIT_USAGE)
+    accounts = [Account(n, h) for n, h in config.accounts.items()]
+    return Router(accounts, config.agy_path, floor=config.quota_floor, ttl=0)
+
+
+def _reset_text(epoch: float | None) -> str:
+    if not epoch:
+        return "-"
+    secs = int(epoch - __import__("time").time())
+    if secs <= 0:
+        return "now"
+    return f"{secs // 86400}d{secs % 86400 // 3600:02d}h" if secs >= 86400 else f"{secs // 3600}h{secs % 3600 // 60:02d}m"
+
+
+def cmd_accounts(args: argparse.Namespace) -> int:
+    config = _config(_repo_or_none())
+    if args.action == "login":
+        if not args.name:
+            raise _fail("usage: agw accounts login NAME", EXIT_USAGE)
+        if args.name not in config.accounts:
+            raise _fail(f"unknown account '{args.name}' (configured: {', '.join(config.accounts) or 'none'})", EXIT_USAGE)
+        home = config.accounts[args.name]
+        _err(f"Signing in '{args.name}'. agy prints a URL: open it in a browser, sign in with the Google account for "
+             f"'{args.name}', and paste the code back. Quit agy afterwards." if home else
+             "This is your normal login; run `agy` directly to change it.")
+        argv = [ISOLATE_BIN, home, *config.agy_path] if home else list(config.agy_path)
+        os.execvp(argv[0], argv)
+    router = _router(config)
+    if args.action == "reset":
+        router.clear_exhausted(args.name)
+        _emit("cleared the exhausted marks" + (f" for {args.name}" if args.name else "") + "\n")
+        return EXIT_OK
+    statuses = router.statuses(config.model, fresh=True)
+    chosen = router.pick(config.model)
+    rows = [f"{'account':<10} {'state':<14} {'5h left':>7} {'weekly':>7}  {'resets (5h / weekly)':<22} next"]
+    for st in statuses:
+        five = next((r for r in st.usage.rows if r["window"] == "five_hour"
+                     and r["group"].lower().startswith(config.model.split("-")[0])), None)
+        week = next((r for r in st.usage.rows if r["window"] == "weekly"
+                     and r["group"].lower().startswith(config.model.split("-")[0])), None)
+        state = ("not signed in" if not st.usage.signed_in else "exhausted" if st.exhausted_until
+                 else "low" if st.note.startswith("below") else "ok")
+        pct = lambda r: f"{r['pct']}%" if r else "-"       # noqa: E731
+        resets = f"{_reset_text(five['reset'] if five else None)} / {_reset_text(week['reset'] if week else None)}"
+        mark = "<- next task" if chosen and chosen[0].name == st.account.name else ""
+        rows.append(f"{st.account.name:<10} {state:<14} {pct(five):>7} {pct(week):>7}  {resets:<22} {mark}")
+        if st.usage.error and st.usage.signed_in:
+            rows.append(f"           ! {st.usage.error}")
+        if st.exhausted_until:
+            rows.append(f"           marked exhausted for ~{_reset_text(st.exhausted_until)}")
+    if chosen:
+        rows.append(f"routing: {chosen[0].name} ({chosen[1]}); floor {config.quota_floor}%; model {config.model}")
+    else:
+        rows.append("routing: no account can take work right now")
+    _emit("\n".join(rows) + "\n")
+    return EXIT_OK
+
+
 # ---- config --------------------------------------------------------------------------------------------------------
 
 def _repo_or_none() -> RepoInfo | None:
@@ -567,6 +630,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             else:
                 add("FAIL", "live", f"{kind}: {live_detail}")
 
+    if config is not None and config.accounts:
+        if len(config.accounts) < 2:
+            add("warn", "accounts", "only one account configured; routing needs two")
+        for name, home in config.accounts.items():
+            if home and not os.path.isdir(home):
+                add("warn", f"account {name}", f"{home} does not exist yet; run: agw accounts login {name}")
+            elif args.live:
+                usage = Router([Account(name, home)], config.agy_path, ttl=0).statuses(config.model)[0].usage
+                add("ok" if usage.signed_in and usage.rows else "warn", f"account {name}",
+                    "signed in" if usage.signed_in and usage.rows else (usage.error or "not signed in")
+                    + f"; run: agw accounts login {name}")
     _emit("\n".join(lines) + "\n")
     return EXIT_ENV if failed else EXIT_OK
 
@@ -643,6 +717,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("run", help="run id, or 'last'")
     p.add_argument("task", help="task id")
     p.set_defaults(func=cmd_stop)
+
+    p = sub.add_parser("accounts", help="show or manage the Google logins workers are routed across",
+                       description="With no action: quota of every account and which one gets the next task. "
+                                   "`login NAME` signs an account in (interactive). `reset [NAME]` clears exhausted marks.")
+    p.add_argument("action", nargs="?", default="status", choices=("status", "login", "reset"))
+    p.add_argument("name", nargs="?", help="account name (login, reset)")
+    p.set_defaults(func=cmd_accounts)
 
     p = sub.add_parser("doctor", help="check the environment")
     p.add_argument("--live", action="store_true", help="also make one real, tiny agy call")

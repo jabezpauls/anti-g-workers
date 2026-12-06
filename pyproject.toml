@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ag-workers"
-version = "0.2.0"
+version = "0.3.0"
 description = "Delegate well-specified work from Claude Code to Gemini workers via the official Antigravity agy CLI."
 readme = "README.md"
 requires-python = ">=3.11"
