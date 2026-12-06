@@ -137,6 +137,8 @@ def _task_block(tr: TaskResult, run: RunResult) -> list[str]:
     if tr.title:
         head += f' "{_one_line(tr.title)}"'
     head += f" {fmt_duration(tr.duration_seconds)} attempt {tr.attempt}/{1 + run.retry_limit}"
+    if tr.account:
+        head += f" via {tr.account}"
     body: list[str] = []
     if tr.status in _STATUS_WITH_ERROR_LINE:
         body.append(f"error: {_text(tr.reason, MAX_REASON_CHARS) or 'unknown'}")
@@ -203,7 +205,8 @@ def render_task_detail(tr: TaskResult) -> str:
     lines = [
         head,
         f"title: {_one_line(tr.title) or '-'}",
-        f"attempt {tr.attempt}/{tr.max_attempts} | model {tr.model or '-'} | "
+        f"attempt {tr.attempt}/{tr.max_attempts} | model {tr.model or '-'}"
+        + (f" | account {tr.account}" if tr.account else "") + " | "
         f"{fmt_duration(tr.duration_seconds)} | {_tokens_text([tr])}",
         f"branch: {tr.branch or '-'} | base {_sha7(tr.base_sha)} | head {_sha7(tr.head_sha)}",
         _diff_text(tr.diff),

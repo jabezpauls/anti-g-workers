@@ -5,6 +5,7 @@ import getpass
 import json
 import os
 import pathlib
+import re
 import stat
 import tempfile
 import tomllib
@@ -15,6 +16,7 @@ from agw.models import Config
 CONFIG_KEYS: tuple[str, ...] = (
     "model", "max_parallel", "timeout_seconds", "sandbox", "retry_limit", "accept",
     "accept_timeout_seconds", "setup", "deny_write", "agy_path", "worktree_dir",
+    "accounts", "quota_floor", "usage_ttl_seconds",
 )
 
 PROJECT_CONFIG_NAME = ".agw.toml"
@@ -140,6 +142,26 @@ def _agy_path(value: object) -> str | None:
     return "must be a string or a list of strings"
 
 
+_ACCOUNT_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
+
+
+def _accounts(value: object) -> str | None:
+    """[accounts.NAME] tables, each with an optional `home` string; an empty or missing home is the normal login."""
+    if not isinstance(value, dict):
+        return "must be a table of [accounts.NAME] sections"
+    for name, body in value.items():
+        if not _ACCOUNT_NAME_RE.fullmatch(str(name)):
+            return f"account name {name!r} must match [a-z0-9][a-z0-9_-]*"
+        if not isinstance(body, dict) or set(body) - {"home"}:
+            return f"account {name!r}: only a `home` key is allowed"
+        if "home" in body and not isinstance(body["home"], str):
+            return f"account {name!r}: home must be a string"
+    homes = [b.get("home", "") for b in value.values()]
+    if sum(1 for h in homes if not h) > 1:
+        return "only one account may omit `home` (the normal login)"
+    return None
+
+
 _VALIDATORS: dict[str, Callable[[object], str | None]] = {
     "model": _nonempty_string,
     "max_parallel": _int_range(1, 8),
@@ -152,6 +174,9 @@ _VALIDATORS: dict[str, Callable[[object], str | None]] = {
     "deny_write": _string_list,
     "agy_path": _agy_path,
     "worktree_dir": _string,
+    "accounts": _accounts,
+    "quota_floor": _int_range(0, 50),
+    "usage_ttl_seconds": _int_range(0, 3600),
 }
 assert tuple(_VALIDATORS) == CONFIG_KEYS
 
@@ -203,6 +228,8 @@ def load_config(main_root: str | None, overrides: dict[str, object] | None = Non
                 value = _anchor(value, base)
             elif key == "deny_write":
                 value = [_anchor(v, base) for v in value]
+            elif key == "accounts":
+                value = {n: (_anchor(b["home"], base) if b.get("home") else "") for n, b in value.items()}
             values[key] = value
             sources[key] = label
 
@@ -229,6 +256,7 @@ def load_config(main_root: str | None, overrides: dict[str, object] | None = Non
     values["deny_write"] = [os.path.realpath(os.path.expanduser(p)) for p in values["deny_write"]]
     values["accept"] = list(values["accept"])
     values["setup"] = list(values["setup"])
+    values["accounts"] = dict(values["accounts"])
     return Config(**values, sources=sources)
 
 

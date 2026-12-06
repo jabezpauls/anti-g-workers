@@ -20,6 +20,7 @@ import typing
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from agw.accounts import Account, Router
 from agw.agy import build_argv, build_settings, parse_stream, run_agy
 from agw.brief import effective_accept, render_brief
 from agw.config import worktree_dir_problem
@@ -80,6 +81,7 @@ class RunContext:
     stop_reason: list[str]           # stop_reason[0] is set together with stop_new
     retry_delay: float
     progress: typing.TextIO | None
+    router: Router | None = None     # set when more than one account is configured
     lock: threading.Lock = dataclasses.field(default_factory=threading.Lock)
 
 
@@ -587,7 +589,23 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
 
     settings = build_settings(ctx.deny_base + ([wt] if not edit else []))
     _write_text(task_dir / "agy-settings.json", settings)
-    argv = build_argv(cfg.agy_path, res.model, ctx.schema_path, settings, timeout, cfg.sandbox)
+    account: Account | None = None
+    tried: list[str] = []
+    if ctx.router is not None:
+        picked = ctx.router.pick(res.model)
+        if picked is not None:
+            account, why = picked
+            tried.append(account.name)
+            res.account = account.name
+            _say(ctx, f"[agw] {task.id} account {account.name} ({why})")
+
+    def agy_for(acct: Account | None) -> list[str]:
+        return acct.agy_argv(cfg.agy_path) if acct is not None else cfg.agy_path
+
+    argv = build_argv(agy_for(account), res.model, ctx.schema_path, settings, timeout, cfg.sandbox)
+    brief0 = brief                         # the original brief; a task that changes account restarts from it
+    notes: list[str] = []                  # steer notes so far, replayed after an account change
+    cur_conv = ""                          # conversation id of the CURRENT account (conversations are per account)
     events_path, stderr_path = str(task_dir / "events.ndjson"), str(task_dir / "agy.stderr.txt")
 
     retries = 0
@@ -617,18 +635,44 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
             with open(task_dir / "steer.log", "a", encoding="utf-8") as fh:
                 fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}  {steered[0]}\n")
             _say(ctx, f"[agw] {task.id} steered")
-            conv = next((o.conversation_id for o in reversed(earlier) if o.conversation_id), "")
+            conv = outcome.conversation_id or cur_conv
+            cur_conv = conv
             note = ("The user interrupted you with a new instruction. Your previous turn was stopped, and any command "
                     "you were running was killed. Instruction from the user:\n\n" + steered[0] + "\n\n"
                     "Carry on with the same task while following this instruction, and finish with the same "
                     "structured report as before.")
+            notes.append(note)
             if conv:
-                argv = build_argv(cfg.agy_path, res.model, ctx.schema_path, settings, timeout, cfg.sandbox) + [
+                argv = build_argv(agy_for(account), res.model, ctx.schema_path, settings, timeout, cfg.sandbox) + [
                     "--conversation", conv]
                 brief = note
             else:
-                brief = brief + "\n\n" + note
+                brief = brief0 + "".join("\n\n" + n for n in notes)
             continue
+        if outcome.kind == "quota" and ctx.router is not None and account is not None:
+            # This account is out of quota: remember it, and if another account has headroom, restart the task there.
+            until = ctx.router.mark_exhausted(account.name, res.model)
+            nxt = ctx.router.pick(res.model, exclude=set(tried))
+            if nxt is not None:
+                earlier.append(outcome)
+                n = len(tried)
+                for path, keep in ((events_path, f"events.q{n}.ndjson"), (stderr_path, f"agy.stderr.q{n}.txt")):
+                    try:
+                        os.replace(path, str(task_dir / keep))
+                    except OSError:
+                        pass
+                hours = max(0.0, (until - time.time()) / 3600)
+                with open(task_dir / "account.log", "a", encoding="utf-8") as fh:
+                    fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}  {account.name} out of quota "
+                             f"(back in ~{hours:.1f}h) -> {nxt[0].name}\n")
+                _say(ctx, f"[agw] {task.id} {account.name} out of quota, switching to {nxt[0].name}")
+                account = nxt[0]
+                tried.append(account.name)
+                res.account = account.name
+                cur_conv = ""
+                argv = build_argv(agy_for(account), res.model, ctx.schema_path, settings, timeout, cfg.sandbox)
+                brief = brief0 + "".join("\n\n" + n for n in notes)
+                continue
         if (outcome.retryable and outcome.kind not in ("ok", "timeout", "auth", "interrupted")
                 and retries < MAX_TRANSIENT_RETRIES):
             retries += 1
@@ -647,7 +691,9 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     res.usage = _merge_usage([o.usage for o in earlier] + [outcome.usage])
     res.commands = [c for c in all_calls if c.name == "run_command"]
 
-    if outcome.kind in ("quota", "auth"):
+    quota_left = (outcome.kind == "quota" and ctx.router is not None
+                  and ctx.router.pick(res.model) is not None)       # another account can still take work
+    if outcome.kind in ("quota", "auth") and not quota_left:
         with ctx.lock:
             if not ctx.stop_new.is_set():
                 ctx.stop_reason[:] = ["quota exhausted" if outcome.kind == "quota" else "auth failure"]
@@ -722,6 +768,14 @@ def run_task(ctx: RunContext, task: Task) -> TaskResult:
     _write_json(task_dir / "result.json", to_jsonable(res))
     _say(ctx, f"[agw] {task.id} {res.status} ({fmt_duration(res.duration_seconds)})")
     return res
+
+
+def _make_router(config: Config) -> Router | None:
+    """A router only when two or more accounts are configured; otherwise agw behaves exactly as before."""
+    if len(config.accounts) < 2:
+        return None
+    accounts = [Account(name, home) for name, home in config.accounts.items()]
+    return Router(accounts, config.agy_path, floor=config.quota_floor, ttl=config.usage_ttl_seconds)
 
 
 # ---- the whole run --------------------------------------------------------------------------------------------------
@@ -818,7 +872,8 @@ def execute_run(taskset: TaskSet, config: Config, repo: RepoInfo, *, model_overr
             model=model_override or config.model, base_sha=base_sha, worktree_root=worktree_root,
             deny_base=kept, temp_root=os.path.realpath(tempfile.gettempdir()), brain_dir=BRAIN_DIR,
             schema_path=str(run_dir / "report.schema.json"), cancel=cancel, stop_new=threading.Event(),
-            stop_reason=[], retry_delay=retry_delay, progress=progress)
+            stop_reason=[], retry_delay=retry_delay, progress=progress,
+            router=_make_router(config))
 
         with ThreadPoolExecutor(max_workers=config.max_parallel) as pool:
             try:

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# agw-isolate DIR CMD [ARGS...]
+# Run CMD (normally agy) as a separate Google login: its own HOME, its own D-Bus session and its own private
+# keyring, all rooted in DIR. Nothing is shared with your desktop keyring, so logging in here never touches
+# your main account, and your main account is not visible here. git, docker and caches keep using your real ones.
+set -u
+dir=${1:?usage: agw-isolate DIR CMD [ARGS...]}; shift
+[ $# -ge 1 ] || { echo "agw-isolate: no command" >&2; exit 2; }
+dir=${dir/#\~/$HOME}
+real_home=$HOME
+mkdir -p "$dir/run" "$dir/.local/share" && chmod 700 "$dir" "$dir/run"
+export GIT_CONFIG_GLOBAL="${GIT_CONFIG_GLOBAL:-$real_home/.gitconfig}"
+export DOCKER_CONFIG="${DOCKER_CONFIG:-$real_home/.docker}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$real_home/.cache}"
+export npm_config_cache="${npm_config_cache:-$real_home/.npm}"
+export HOME="$dir" XDG_DATA_HOME="$dir/.local/share" XDG_RUNTIME_DIR="$dir/run"
+unset DBUS_SESSION_BUS_ADDRESS
+inner='
+  gnome-keyring-daemon --foreground --unlock --components=secrets </dev/null >/dev/null 2>&1 &
+  kpid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    [ -S "$XDG_RUNTIME_DIR/keyring/control" ] || [ -d "$XDG_RUNTIME_DIR/keyring" ] && break; sleep 0.1
+  done
+  "$@"; rc=$?
+  kill "$kpid" 2>/dev/null
+  exit $rc'
+exec dbus-run-session -- bash -c "$inner" agw-isolate "$@" 2> >(grep -v -E "dbus-daemon|gcr-prompter|AT-SPI|atk-bridge|Gcr-WARNING|^$" >&2)
