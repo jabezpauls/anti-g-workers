@@ -352,8 +352,8 @@ def dash(run_dir: str | os.PathLike[str], is_alive: Callable[[], bool], start_ta
             wrapped: list[str] = []
             for line in feed:
                 tag, _, text = line.partition("\t")
-                for i, piece in enumerate(textwrap.wrap(text, right_w - 12) or [""]):
-                    wrapped.append(f"{tag[:10]:<10}  {piece}" if i == 0 else f"{'':<10}  {piece}")
+                for i, piece in enumerate(textwrap.wrap(text, right_w - 14) or [""]):
+                    wrapped.append(f"{tag[:12]:<12}  {piece}" if i == 0 else f"{'':<12}  {piece}")
             body_h = max(1, h - 3)
             scroll = max(0, min(scroll, max(0, len(wrapped) - body_h)))
             view = wrapped[max(0, len(wrapped) - body_h - scroll): len(wrapped) - scroll]
