@@ -41,7 +41,7 @@ Gemini performs well only with explicit, structured instructions. agw turns your
 - `constraints`: must / must-not rules (no new dependencies, keep the public API, style).
 - `accept` (edit): fast, targeted commands that prove it works (for example one test file). If omitted, the configured defaults apply. With none, the edit is unverified (`accept: none`, flag `NO_ACCEPT`).
 - `report` (optional): what the findings must cover. For read tasks, the exact questions.
-- `model` (optional): default `gemini-3.8-flash-high`; cheaper `gemini-3.8-flash-low` for trivial tasks; stronger `gemini-4-argon-high` for hard ones. `agy models` lists them; never invent names.
+- `model` (optional): default `gemini-4-hydrogen-high`; cheaper `gemini-4-hydrogen-low` for trivial tasks; stronger `gemini-4-hydrogen-xhigh` for hard ones. `agy models` lists them; never invent names.
 Never use vague verbs ("improve", "clean up", "handle properly"); say exactly what to change.
 
 Start the run in the background (Bash with `run_in_background: true`). Claude Code caps background commands at 2 h, so keep each run well under it: estimate ceil(tasks / parallel) × timeout (config `max_parallel`, `timeout_seconds`) and split big task sets into several runs. Pass JSON on stdin:
