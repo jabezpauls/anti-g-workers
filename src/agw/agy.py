@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from agw.models import TERM_WAIT_SECONDS, AgyOutcome, ToolCall
@@ -109,13 +110,19 @@ def _feed_stdin(stdin: Any, data: bytes) -> None:
 
 def run_agy(argv: list[str], brief: str, cwd: str, events_path: str, stderr_path: str,
             hard_timeout_seconds: float, cancel: threading.Event,
-            env: dict[str, str] | None = None) -> tuple[int, bool, bool]:
+            env: dict[str, str] | None = None,
+            poll: Callable[[], tuple[str, str] | None] | None = None,
+            steered: list[str] | None = None) -> tuple[int, bool, bool]:
     """Run agy with `brief` on stdin; stdout goes to `events_path`, stderr to `stderr_path` (both files, never pipes).
 
     Returns (exit_code, hard_killed, cancelled). The child gets its own session/process group; on cancel or after
     `hard_timeout_seconds` the whole group is SIGTERMed, then SIGKILLed after TERM_WAIT_SECONDS. Any group members
     left behind after a normal exit are SIGKILLed too, so no worker process is orphaned. `env=None` inherits the
     environment; a dict replaces it. An unlaunchable executable gives (127, False, False).
+
+    `poll` is called every POLL_SECONDS and may return ('steer', text) or ('stop', ''). A steer stops the worker like
+    a cancel but is not one: the text is appended to `steered` and the caller resumes the conversation with it. A
+    stop counts as a cancel of this worker only.
     """
     with open(events_path, "w", encoding="utf-8") as events_fh, open(stderr_path, "w", encoding="utf-8") as err_fh:
         if cancel.is_set():
@@ -152,6 +159,16 @@ def run_agy(argv: list[str], brief: str, cwd: str, events_path: str, stderr_path
                     cancelled = True
                 elif time.monotonic() - started > hard_timeout_seconds:
                     hard_killed = True
+                elif poll is not None:
+                    message = poll()
+                    if message is not None:
+                        kind, text = message
+                        if kind == "steer" and steered is not None:
+                            steered.append(text)
+                            _stop_process(proc)
+                            break
+                        if kind == "stop":
+                            cancelled = True
                 if cancelled or hard_killed:
                     _stop_process(proc)
                     break

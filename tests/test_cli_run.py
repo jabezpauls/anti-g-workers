@@ -62,7 +62,7 @@ def do_run(env, capsys, *tasks: dict, args: tuple[str, ...] = (), **top: object)
 
 def test_version(capsys) -> None:
     assert cli.main(["--version"]) == 0
-    assert capsys.readouterr().out == "agw 0.1.0\n"
+    assert capsys.readouterr().out == "agw 0.2.0\n"
 
 
 def test_help_and_usage_errors(capsys) -> None:
@@ -431,7 +431,7 @@ AGW = [sys.executable, str(REPO_ROOT / "bin" / "agw")]
 
 def test_bin_agw_version_and_run(cli_env) -> None:
     proc = subprocess.run([*AGW, "--version"], capture_output=True, text=True, timeout=60)
-    assert (proc.returncode, proc.stdout) == (0, "agw 0.1.0\n")
+    assert (proc.returncode, proc.stdout) == (0, "agw 0.2.0\n")
     proc = subprocess.run([*AGW, "run", "-"], input=tasks_json(EDIT, READ), capture_output=True, text=True,
                           cwd=cli_env.repo, timeout=120)
     assert proc.returncode == 0, proc.stderr
@@ -441,7 +441,7 @@ def test_bin_agw_version_and_run(cli_env) -> None:
     assert proc.returncode == 0 and proc.stdout.startswith("diff --git")
     proc = subprocess.run([sys.executable, "-m", "agw", "--version"], capture_output=True, text=True,
                           env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}, timeout=60)
-    assert proc.stdout == "agw 0.1.0\n"
+    assert proc.stdout == "agw 0.2.0\n"
 
 
 def test_bin_agw_usage_error_exit_code(cli_env) -> None:
