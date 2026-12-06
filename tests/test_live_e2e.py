@@ -3,7 +3,7 @@
     AGW_LIVE=1 .venv/bin/python -m pytest -q -s -m live tests/test_live_e2e.py
 
 It spends a little Gemini quota: one edit worker and one read worker on a throwaway repository.
-AGW_LIVE_MODEL picks the model (default gemini-3.8-flash-low).
+AGW_LIVE_MODEL picks the model (default gemini-4-hydrogen-low).
 """
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def test_live_edit_and_read_task(tmp_path: pathlib.Path) -> None:
 
     config = tmp_path / "config.toml"
     config.write_text(toml_dumps({
-        "model": os.environ.get("AGW_LIVE_MODEL", "gemini-3.8-flash-low"),
+        "model": os.environ.get("AGW_LIVE_MODEL", "gemini-4-hydrogen-low"),
         "timeout_seconds": 600,
         "deny_write": [],
         "worktree_dir": str(tmp_path / "wt"),

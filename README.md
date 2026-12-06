@@ -221,7 +221,7 @@ A missing file is fine. The environment variable `AGW_AGY`, if set, replaces `ag
 
 | key | type | default | rules |
 |---|---|---|---|
-| `model` | string | `"gemini-3.8-flash-high"` | non-empty |
+| `model` | string | `"gemini-4-hydrogen-high"` | non-empty |
 | `max_parallel` | int | `3` | 1-8 |
 | `timeout_seconds` | int | `1200` | 60-7200; per worker (`--print-timeout`) |
 | `sandbox` | bool | `false` | passes `--sandbox` when true; see the safety model |
@@ -238,7 +238,7 @@ Setup and acceptance commands run through the shell in the worktree and get the 
 User config, `~/.config/agw/config.toml`:
 
 ```toml
-model = "gemini-3.8-flash-high"
+model = "gemini-4-hydrogen-high"
 max_parallel = 3
 timeout_seconds = 1200
 retry_limit = 2
@@ -284,7 +284,7 @@ python3 -m venv .venv && .venv/bin/python -m pip install 'pytest>=8'
 
 The suite uses a fake `agy` (`tests/fake_agy/fake_agy.py`) that replays recorded fixtures, so no real `agy`, network or account is needed, and it never touches your real config.
 
-An opt-in end-to-end test uses the real `agy` on a throwaway repository (it uses your quota; `AGW_LIVE_MODEL` selects the model, default `gemini-3.8-flash-low`):
+An opt-in end-to-end test uses the real `agy` on a throwaway repository (it uses your quota; `AGW_LIVE_MODEL` selects the model, default `gemini-4-hydrogen-low`):
 
 ```bash
 AGW_LIVE=1 .venv/bin/python -m pytest -q -m live tests/test_live_e2e.py

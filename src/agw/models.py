@@ -92,7 +92,7 @@ class Flag:
 
 @dataclass
 class Config:
-    model: str = "gemini-3.8-flash-high"
+    model: str = "gemini-4-hydrogen-high"
     max_parallel: int = 3
     timeout_seconds: int = 1200
     sandbox: bool = False
