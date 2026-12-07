@@ -20,6 +20,7 @@ import typing
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from agw import codex, routing
 from agw.accounts import Account, Router
 from agw.agy import build_argv, build_settings, parse_stream, run_agy
 from agw.brief import effective_accept, render_brief
@@ -69,7 +70,6 @@ class RunContext:
     repo: RepoInfo
     config: Config
     taskset: TaskSet
-    model: str                       # cli --model override or config.model
     base_sha: str
     worktree_root: str               # <worktree_dir>/<repo_slug>/<run_id> (realpath)
     deny_base: list[str]
@@ -77,11 +77,11 @@ class RunContext:
     brain_dir: str
     schema_path: str
     cancel: threading.Event
-    stop_new: threading.Event
-    stop_reason: list[str]           # stop_reason[0] is set together with stop_new
+    stopped: dict[str, str]          # engine -> why no further task of that engine may start (quota, auth)
     retry_delay: float
     progress: typing.TextIO | None
     router: Router | None = None     # set when more than one account is configured
+    model_override: str | None = None    # `--model`: applies to tasks of the default engine
     lock: threading.Lock = dataclasses.field(default_factory=threading.Lock)
 
 
@@ -441,12 +441,10 @@ def _say(ctx: RunContext, text: str) -> None:
                 pass
 
 
-def _not_started_reason(ctx: RunContext) -> str:
+def _not_started_reason(ctx: RunContext, engine: str) -> str:
     if ctx.cancel.is_set():
         return "interrupted"
-    if ctx.stop_new.is_set():
-        return ctx.stop_reason[0] if ctx.stop_reason else "stopped"
-    return ""
+    return ctx.stopped.get(engine, "")
 
 
 def _drop_untouched_branch(ctx: RunContext, branch: str) -> None:
@@ -549,12 +547,14 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     edit = task.mode == "edit"
     task_dir = pathlib.Path(res.task_dir)
     timeout = task.timeout_seconds or cfg.timeout_seconds
+    engine = res.engine
+    is_codex = engine == "codex"
 
     def not_started(reason: str) -> tuple[str, str]:
         return decide_status(mode=task.mode, not_started_reason=reason, setup_failure="", outcome=None,
                              timeout_seconds=timeout, report=res.report, changes=[], accept=[])
 
-    reason = _not_started_reason(ctx)
+    reason = _not_started_reason(ctx, engine)
     if reason:
         return not_started(reason)
 
@@ -566,7 +566,8 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
         return "error", f"cannot create the worktree directory: {exc.strerror or exc} ({exc.filename})"
     scratch.worktree_added = True
     wt = os.path.realpath(wt)
-    _say(ctx, f"[agw] {task.id} started")
+    chosen = routing.Route(res.engine, res.model, res.effort, res.tier)
+    _say(ctx, f"[agw] {task.id} started" + (f" ({chosen.label()})" if res.engine == "codex" or res.tier else ""))
 
     env = _child_env()
     env.update({"AGW_MAIN_ROOT": ctx.repo.main_root, "AGW_WORKTREE": wt, "AGW_RUN_ID": ctx.run_id,
@@ -575,7 +576,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     setup_failure, interrupted = _run_setup(ctx, task, wt, env, task_dir)
     if interrupted:
         return "error", "interrupted: setup was stopped"
-    reason = _not_started_reason(ctx) if not setup_failure else ""
+    reason = _not_started_reason(ctx, engine) if not setup_failure else ""
     if reason:                       # cancelled, or another worker hit quota/auth, while this one was in setup
         return not_started(reason)
     if setup_failure:
@@ -587,22 +588,41 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     brief = render_brief(task, ctx.taskset.context, wt, accept)
     _write_text(task_dir / "brief.md", brief)
 
-    settings = build_settings(ctx.deny_base + ([wt] if not edit else []))
-    _write_text(task_dir / "agy-settings.json", settings)
     account: Account | None = None
     tried: list[str] = []
-    if ctx.router is not None:
-        picked = ctx.router.pick(res.model)
-        if picked is not None:
-            account, why = picked
-            tried.append(account.name)
-            res.account = account.name
-            _say(ctx, f"[agw] {task.id} account {account.name} ({why})")
+    settings = ""
+    if is_codex:
+        # Codex confines the worker with its own OS sandbox. Its temp files get a private TMPDIR, because /tmp
+        # (where the other workers' worktrees live) is not writable to it.
+        tmp_dir = wt + ".tmp"
+        os.makedirs(tmp_dir, mode=0o700, exist_ok=True)
+        env = {**env, "TMPDIR": tmp_dir}
+        schema_path = str(task_dir / "report.schema.codex.json")
+        _write_json(schema_path, codex.SCHEMA)
+    else:
+        settings = build_settings(ctx.deny_base + ([wt] if not edit else []))
+        _write_text(task_dir / "agy-settings.json", settings)
+        if ctx.router is not None:
+            picked = ctx.router.pick(res.model)
+            if picked is not None:
+                account, why = picked
+                tried.append(account.name)
+                res.account = account.name
+                _say(ctx, f"[agw] {task.id} account {account.name} ({why})")
 
-    def agy_for(acct: Account | None) -> list[str]:
-        return acct.agy_argv(cfg.agy_path) if acct is not None else cfg.agy_path
+    def command(conversation: str = "") -> list[str]:
+        """The argv for one turn of this worker, resuming `conversation` when given."""
+        if is_codex:
+            return codex.build_argv(cfg.codex_path, schema_path=schema_path, edit=edit, model=res.model,
+                                    effort=res.effort, network=cfg.codex_network, resume=conversation)
+        prefix = account.agy_argv(cfg.agy_path) if account is not None else cfg.agy_path
+        line = build_argv(prefix, res.model, ctx.schema_path, settings, timeout, cfg.sandbox)
+        return line + (["--conversation", conversation] if conversation else [])
 
-    argv = build_argv(agy_for(account), res.model, ctx.schema_path, settings, timeout, cfg.sandbox)
+    parse = codex.parse_stream if is_codex else parse_stream
+    # agy enforces its own --print-timeout and gets a grace period; codex has none, so ours is the limit.
+    hard_timeout = timeout if is_codex else timeout + KILL_GRACE_SECONDS
+    argv = command()
     brief0 = brief                         # the original brief; a task that changes account restarts from it
     notes: list[str] = []                  # steer notes so far, replayed after an account change
     cur_conv = ""                          # conversation id of the CURRENT account (conversations are per account)
@@ -616,9 +636,9 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     while True:
         steered: list[str] = []
         exit_code, hard_killed, cancelled = run_agy(
-            argv, brief, wt, events_path, stderr_path, timeout + KILL_GRACE_SECONDS, ctx.cancel, env,
+            argv, brief, wt, events_path, stderr_path, hard_timeout, ctx.cancel, env,
             poll=inbox.poll, steered=steered if len(steers) < MAX_STEERS else None)
-        outcome = parse_stream(events_path, stderr_path, exit_code, hard_killed, cancelled)
+        outcome = parse(events_path, stderr_path, exit_code, hard_killed, cancelled)
         if steered:
             # The user redirected this worker: keep the interrupted segment as evidence, then resume its
             # conversation with the new instruction (or, if it never got far enough to have one, restart).
@@ -643,10 +663,10 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
                     "structured report as before.")
             notes.append(note)
             if conv:
-                argv = build_argv(agy_for(account), res.model, ctx.schema_path, settings, timeout, cfg.sandbox) + [
-                    "--conversation", conv]
+                argv = command(conv)
                 brief = note
             else:
+                argv = command()
                 brief = brief0 + "".join("\n\n" + n for n in notes)
             continue
         if outcome.kind == "quota" and ctx.router is not None and account is not None:
@@ -670,7 +690,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
                 tried.append(account.name)
                 res.account = account.name
                 cur_conv = ""
-                argv = build_argv(agy_for(account), res.model, ctx.schema_path, settings, timeout, cfg.sandbox)
+                argv = command()
                 brief = brief0 + "".join("\n\n" + n for n in notes)
                 continue
         if (outcome.retryable and outcome.kind not in ("ok", "timeout", "auth", "interrupted")
@@ -695,9 +715,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
                   and ctx.router.pick(res.model) is not None)       # another account can still take work
     if outcome.kind in ("quota", "auth") and not quota_left:
         with ctx.lock:
-            if not ctx.stop_new.is_set():
-                ctx.stop_reason[:] = ["quota exhausted" if outcome.kind == "quota" else "auth failure"]
-                ctx.stop_new.set()
+            ctx.stopped.setdefault(engine, "quota exhausted" if outcome.kind == "quota" else "auth failure")
 
     report = normalize_report(outcome.structured, outcome.response)
     res.report = report
@@ -738,10 +756,11 @@ def run_task(ctx: RunContext, task: Task) -> TaskResult:
     task_dir = ctx.run_dir / task.id
     wt = os.path.join(ctx.worktree_root, task.id)
     branch = f"agw/{ctx.run_id}/{task.id}" if task.mode == "edit" else ""
+    route = routing.resolve(task, cfg, ctx.model_override)       # checked for every task before the run began
     res = TaskResult(
         task_id=task.id, mode=task.mode, title=task.title, status="error", attempt=task.attempt,
-        max_attempts=1 + cfg.retry_limit, model=task.model or ctx.model, base_sha=ctx.base_sha,
-        task_dir=str(task_dir))
+        max_attempts=1 + cfg.retry_limit, model=route.model, base_sha=ctx.base_sha, task_dir=str(task_dir),
+        engine=route.engine, effort=route.effort, tier=route.tier)
     scratch = _Scratch()
     try:
         task_dir.mkdir(parents=True, exist_ok=True)
@@ -759,6 +778,7 @@ def run_task(ctx: RunContext, task: Task) -> TaskResult:
                 remove_worktree(ctx.repo, wt, root=ctx.worktree_root)
             except Exception:  # noqa: BLE001 - execute_run sweeps the whole worktree root again at the end
                 pass
+        shutil.rmtree(wt + ".tmp", ignore_errors=True)
         if branch and not res.branch:          # an edit task that kept no result must not leave a branch behind
             try:
                 _drop_untouched_branch(ctx, branch)
@@ -869,11 +889,11 @@ def execute_run(taskset: TaskSet, config: Config, repo: RepoInfo, *, model_overr
 
         ctx = RunContext(
             run_id=run_id, run_dir=run_dir, repo=repo, config=config, taskset=taskset,
-            model=model_override or config.model, base_sha=base_sha, worktree_root=worktree_root,
+            base_sha=base_sha, worktree_root=worktree_root,
             deny_base=kept, temp_root=os.path.realpath(tempfile.gettempdir()), brain_dir=BRAIN_DIR,
-            schema_path=str(run_dir / "report.schema.json"), cancel=cancel, stop_new=threading.Event(),
-            stop_reason=[], retry_delay=retry_delay, progress=progress,
-            router=_make_router(config))
+            schema_path=str(run_dir / "report.schema.json"), cancel=cancel, stopped={},
+            retry_delay=retry_delay, progress=progress, router=_make_router(config),
+            model_override=model_override)
 
         with ThreadPoolExecutor(max_workers=config.max_parallel) as pool:
             try:

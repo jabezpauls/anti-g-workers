@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 
+from agw.routing import Route
 from agw.models import (COMMAND_TRUNCATE, MAX_COMMANDS_SHOWN, PATH_PARAM_KEYS, TAIL_LINES, DiffStat,
                         RunResult, TaskResult, ToolCall, to_jsonable)
 
@@ -58,8 +59,13 @@ def _tokens(tasks: list[TaskResult]) -> tuple[int, int]:
 
 
 def _tokens_text(tasks: list[TaskResult]) -> str:
-    tin, tout = _tokens(tasks)
-    return f"gemini {_kilo(tin)}k in / {_kilo(tout)}k out"
+    parts = []
+    for engine, label in (("agy", "gemini"), ("codex", "codex")):
+        group = [t for t in tasks if t.engine == engine]
+        if group:
+            tin, tout = _tokens(group)
+            parts.append(f"{label} {_kilo(tin)}k in / {_kilo(tout)}k out")
+    return ", ".join(parts) or "gemini 0k in / 0k out"
 
 
 def _sha7(sha: str) -> str:
@@ -137,6 +143,8 @@ def _task_block(tr: TaskResult, run: RunResult) -> list[str]:
     if tr.title:
         head += f' "{_one_line(tr.title)}"'
     head += f" {fmt_duration(tr.duration_seconds)} attempt {tr.attempt}/{1 + run.retry_limit}"
+    if tr.engine == "codex" or tr.tier:
+        head += f" on {Route(tr.engine, tr.model, tr.effort, tr.tier).label()}"
     if tr.account:
         head += f" via {tr.account}"
     body: list[str] = []

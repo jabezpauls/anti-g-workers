@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,8 @@ from agw import __version__, runner
 from agw.agy import check_available, live_check, parse_stream
 from agw.config import (PROJECT_CONFIG_NAME, ConfigError, default_worktree_dir, load_config, render_config,
                         user_config_path, worktree_dir_problem)
-from agw import live
+from agw import codex, live
+from agw.routing import check_routes, render_tiers
 from agw.accounts import ISOLATE_BIN, Account, Router
 from agw.gitops import GitError, RepoInfo, apply_patch, repo_info
 from agw.models import (EXIT_ENV, EXIT_INTERRUPTED, EXIT_OK, EXIT_TASKS_FAILED, EXIT_USAGE, Config, task_result_from_dict,
@@ -184,21 +186,50 @@ def _load_tasks(source: str):
         raise _fail("\n".join(exc.errors), EXIT_USAGE) from exc
 
 
+_SANDBOXED = ("running inside Codex's sandbox (no network). Run this agw command outside the sandbox: "
+              "request escalated permissions for it.")
+
+
+def _in_codex_sandbox() -> bool:
+    """True when Codex's sandbox is actually blocking us. The variable alone does not say so: Codex leaves
+    CODEX_SANDBOX_NETWORK_DISABLED set on commands it runs outside the sandbox, so try to open a socket too."""
+    if not os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+        return False
+    try:
+        socket.socket().close()
+    except PermissionError:
+        return True
+    return False
+
+
+def _refuse_in_codex_sandbox() -> None:
+    """Without network every worker would fail one by one, so say why up front."""
+    if _in_codex_sandbox():
+        raise _fail(_SANDBOXED, EXIT_ENV)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
+    _refuse_in_codex_sandbox()
     repo = _repo(require_commits=True)
-    config = _config(repo, {"model": args.model, "max_parallel": args.parallel})
+    config = _config(repo, {"max_parallel": args.parallel, "engine": args.engine})
+    if args.model == "":
+        raise _fail("--model: must not be empty", EXIT_USAGE)
     taskset = _load_tasks(args.tasks)
-    problems = check_attempts(taskset, config.retry_limit)
+    problems = check_attempts(taskset, config.retry_limit) + check_routes(taskset, config, args.model)
     if problems:
         raise _fail("\n".join(problems), EXIT_USAGE)
-    available, detail = check_available(config.agy_path)
-    if not available:
-        raise _fail(detail, EXIT_ENV)
+    engines = {task.engine or config.engine for task in taskset.tasks}
+    checks = [(check_available, config.agy_path, "agy"), (codex.check_available, config.codex_path, "codex")]
+    for check, path, engine in checks:
+        if engine in engines:
+            available, detail = check(path)
+            if not available:
+                raise _fail(detail, EXIT_ENV)
 
     cancel = threading.Event()
     try:
         with _cancel_on_signals(cancel):
-            result = runner.execute_run(taskset, config, repo, cancel=cancel,
+            result = runner.execute_run(taskset, config, repo, model_override=args.model, cancel=cancel,
                                         progress=sys.stderr if args.progress else None)
     except runner.RunError as exc:
         raise _fail(str(exc), exc.exit_code) from exc
@@ -456,6 +487,7 @@ def _reset_text(epoch: float | None) -> str:
 
 
 def cmd_accounts(args: argparse.Namespace) -> int:
+    _refuse_in_codex_sandbox()
     config = _config(_repo_or_none())
     if args.action == "login":
         if not args.name:
@@ -491,6 +523,16 @@ def cmd_accounts(args: argparse.Namespace) -> int:
             rows.append(f"           ! {st.usage.error}")
         if st.exhausted_until:
             rows.append(f"           marked exhausted for ~{_reset_text(st.exhausted_until)}")
+    if codex.check_available(config.codex_path)[0]:
+        usage = codex.read_usage(config.codex_path)
+        five = next((r for r in usage.rows if r["window"] == "five_hour"), None)
+        week = next((r for r in usage.rows if r["window"] == "weekly"), None)
+        state = "not signed in" if not usage.signed_in else "ok" if usage.rows else "unknown"
+        pct = lambda r: f"{r['pct']}%" if r else "-"           # noqa: E731
+        resets = f"{_reset_text(five['reset'] if five else None)} / {_reset_text(week['reset'] if week else None)}"
+        rows.append(f"{'codex':<10} {state:<14} {pct(five):>7} {pct(week):>7}  {resets:<22} (codex tasks)")
+        if usage.error:
+            rows.append(f"           ! {usage.error}")
     if chosen:
         rows.append(f"routing: {chosen[0].name} ({chosen[1]}); floor {config.quota_floor}%; model {config.model}")
     else:
@@ -506,6 +548,11 @@ def _repo_or_none() -> RepoInfo | None:
         return repo_info(os.getcwd())
     except (GitError, OSError):
         return None
+
+
+def cmd_tiers(_args: argparse.Namespace) -> int:
+    _emit(render_tiers(_config(_repo_or_none())))
+    return EXIT_OK
 
 
 def cmd_config(_args: argparse.Namespace) -> int:
@@ -593,6 +640,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         add("FAIL", "agy", agy_detail)
 
+    if _in_codex_sandbox():
+        add("FAIL", "sandbox", _SANDBOXED)
+
+    codex_path = config.codex_path if config is not None else ["codex"]
+    codex_ok, codex_detail = codex.check_available(codex_path)
+    wants_codex = config is not None and config.engine == "codex"
+    if codex_ok:
+        add("ok", "codex", codex_detail)
+    elif wants_codex:                       # Codex is optional: say nothing when it is neither there nor wanted
+        add("FAIL", "codex", codex_detail)
+
     if config is not None:
         files = [str(p) for p in (user_config_path(),
                                   (os.path.join(repo.main_root, PROJECT_CONFIG_NAME) if repo else None))
@@ -629,6 +687,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 add("ok", "live", live_detail)
             else:
                 add("FAIL", "live", f"{kind}: {live_detail}")
+
+    if args.live and config is not None and codex_ok:
+        kind, live_detail = codex.live_check(config.codex_path, config.codex_model)
+        add("ok" if kind == "ok" else ("FAIL" if wants_codex else "warn"), "codex live",
+            live_detail if kind == "ok" else f"{kind}: {live_detail}")
 
     if config is not None and config.accounts:
         if len(config.accounts) < 2:
@@ -668,6 +731,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("tasks", nargs="?", default="-", metavar="TASKS", help="tasks JSON file, or - for stdin (default)")
     p.add_argument("--model", help="model for tasks that do not set one (overrides the config)")
     p.add_argument("--parallel", type=int, metavar="N", help="maximum parallel workers, 1-8 (overrides the config)")
+    p.add_argument("--engine", choices=("agy", "codex"), help="engine for tasks that do not set one (overrides the config)")
     p.add_argument("--progress", action="store_true", help="print one line per task start/finish to stderr")
     p.set_defaults(func=cmd_run)
 
@@ -733,6 +797,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("doctor", help="check the environment")
     p.add_argument("--live", action="store_true", help="also make one real, tiny agy call")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("tiers", help="print which model and effort each task tier runs on")
+    p.set_defaults(func=cmd_tiers)
 
     p = sub.add_parser("config", help="print the effective configuration")
     p.set_defaults(func=cmd_config)
