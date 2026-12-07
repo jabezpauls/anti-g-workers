@@ -1,16 +1,16 @@
 ---
 name: delegate
-description: Hand well-specified coding or research tasks to cheap Gemini workers (official Antigravity agy CLI), then verify and integrate the results. Only runs when invoked as /ag-workers:delegate.
+description: Hand well-specified coding or research tasks to Gemini (agy) or Codex workers, then verify and integrate the results. Only runs when invoked as /ag-workers:delegate.
 disable-model-invocation: true
 argument-hint: "<what to get done>"
 allowed-tools: Bash(agw *) Bash(git diff *) Bash(git log *) Bash(git status *)
 ---
 
-# Delegate to Gemini workers (agw)
+# Delegate to workers (agw)
 
 The user wants this done with Gemini workers, to save Claude usage: $ARGUMENTS
 
-You plan and review; Gemini workers execute through `agw`, a wrapper around the official `agy` CLI. Every worker runs in its own git worktree, and agw checks its result for you. If `agw` is not on PATH, run `python3 "${CLAUDE_PLUGIN_ROOT}/bin/agw"` instead (on Windows: `python`).
+You plan and review; workers execute through `agw`: Gemini workers (official `agy` CLI) or Codex workers (official `codex` CLI). Every worker runs in its own git worktree, and agw checks its result for you. If `agw` is not on PATH, run `python3 "${CLAUDE_PLUGIN_ROOT}/bin/agw"` instead (on Windows: `python`).
 
 ## 1. Preflight (once per session)
 Run `agw doctor`. If any line says FAIL, stop and tell the user exactly what to fix (install agy, log in by running `agy` once, Python 3.11+, git 2.31+). Do not work around it.
@@ -41,8 +41,28 @@ Gemini performs well only with explicit, structured instructions. agw turns your
 - `constraints`: must / must-not rules (no new dependencies, keep the public API, style).
 - `accept` (edit): fast, targeted commands that prove it works (for example one test file). If omitted, the configured defaults apply. With none, the edit is unverified (`accept: none`, flag `NO_ACCEPT`).
 - `report` (optional): what the findings must cover. For read tasks, the exact questions.
-- `model` (optional): default `gemini-4-hydrogen-high`; cheaper `gemini-4-hydrogen-low` for trivial tasks; stronger `gemini-4-hydrogen-xhigh` for hard ones. `agy models` lists them; never invent names.
+- `engine`, `tier` (set both on every task): who runs it and how hard it thinks. See below. `model` and `effort` are overrides; leave them out unless the user names one.
 Never use vague verbs ("improve", "clean up", "handle properly"); say exactly what to change.
+
+### Engine: follow the user's words
+| the user says | `engine` |
+|---|---|
+| gemini, agy, antigravity | `"agy"` |
+| codex, GPT, OpenAI agents | `"codex"` |
+| both, or names one per job | set it per task as they said |
+| nothing about which | leave it out (the configured default, normally `agy`) |
+
+Never swap the engine the user asked for. If it is out of quota or broken, say so and ask. Codex workers run in Codex's own sandbox without network and spend the ChatGPT plan's quota.
+
+### Tier: judge each task, not the whole request
+| `tier` | the task |
+|---|---|
+| `light` | mechanical, no judgment: renames, docstrings, boilerplate, finding usages, listing |
+| `standard` | clearly specified work in a few files: a function with a fixed interface, tests for existing code, docs |
+| `heavy` | needs real reasoning: multi-file changes, a bug with a known reproduction, non-obvious logic, explaining a large flow |
+| `max` | the hardest thinking: unknown root cause, concurrency or algorithm subtleties, comparing designs from the code |
+
+Take the lowest tier that can do it well; a user who says "think hard" or "keep it cheap" moves it up or down. A retry after a wrong or weak result goes one tier up. `agw tiers` shows the model and effort behind each tier; never type model names from memory.
 
 Start the run in the background (Bash with `run_in_background: true`). Claude Code caps background commands at 2 h, so keep each run well under it: estimate ceil(tasks / parallel) × timeout (config `max_parallel`, `timeout_seconds`) and split big task sets into several runs. Pass JSON on stdin:
 
@@ -53,6 +73,7 @@ agw run - <<'AGW_TASKS'
   "tasks": [
     {
       "id": "add-retry",
+      "tier": "standard",
       "mode": "edit",
       "title": "Retry GETs in http client",
       "goal": "HttpClient.get retries up to 3 times with backoff on 5xx responses and connection errors.",
@@ -68,6 +89,7 @@ agw run - <<'AGW_TASKS'
     },
     {
       "id": "map-auth",
+      "tier": "heavy",
       "goal": "Explain how an incoming request is authenticated, from middleware to the loaded user object.",
       "report": "Entry points with file:line, token validation steps, where the user is loaded, any caching."
     }
@@ -97,7 +119,7 @@ For each good edit task, run `agw apply <run> <task>`. This applies the patch to
 
 ## 6. Retry or take over
 For a failed task, find the cause: missing context, an ambiguous step, a wrong acceptance command, or a task that is too hard. If a better brief would fix it, rerun only that task with the fix, the same `id`, and `"attempt": <previous attempt + 1>`. Fix the brief; don't just repeat it. agw refuses attempts beyond its retry limit. After that, or when the task is harder than expected, do it yourself (the worker's attempt is on its branch, shown in the summary) or report back to the user.
-Error kinds: `quota` (Gemini quota or rate limit; tell the user, don't retry right away), `auth` (the user must run `agy` and log in), `model` (bad model name), `timeout` (split the task, or set a larger `timeout_seconds`).
+Error kinds: `quota` (the engine's quota or rate limit; tell the user, don't retry right away), `auth` (the user must log in: run `agy`, or `codex login`), `model` (bad model name), `timeout` (split the task, or set a larger `timeout_seconds`).
 
 ## 7. Finish
 After integrating a run, run `agw clean <run>` (it removes that run's branches and records). Report to the user: what the workers did, what you verified, what you applied, and anything flagged.

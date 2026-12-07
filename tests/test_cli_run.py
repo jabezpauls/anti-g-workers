@@ -62,7 +62,7 @@ def do_run(env, capsys, *tasks: dict, args: tuple[str, ...] = (), **top: object)
 
 def test_version(capsys) -> None:
     assert cli.main(["--version"]) == 0
-    assert capsys.readouterr().out == "agw 0.3.0\n"
+    assert capsys.readouterr().out == "agw 0.4.0\n"
 
 
 def test_help_and_usage_errors(capsys) -> None:
@@ -356,18 +356,18 @@ def test_clean_refuses_a_running_run(ran, capsys) -> None:
 
 # ---- config / doctor ------------------------------------------------------------------------------------------------
 
-def test_config_prints_fourteen_lines(cli_env, capsys) -> None:
+def test_config_prints_twenty_lines(cli_env, capsys) -> None:
     assert cli_env.call("config") == 0
     out = out_err(capsys)[0]
     lines = out.splitlines()
-    assert len(lines) == 14 and lines[0].startswith("model = ") and lines[0].endswith("# default")
+    assert len(lines) == 20 and lines[0].startswith("model = ") and lines[0].endswith("# default")
     assert any(line.startswith("agy_path = ") and str(cli_env.config_path) in line for line in lines)
 
 
 def test_config_invalid_and_outside_repo(cli_env, capsys, monkeypatch, tmp_path) -> None:
     monkeypatch.chdir(tmp_path)
     assert cli_env.call("config") == 0
-    assert len(out_err(capsys)[0].splitlines()) == 14
+    assert len(out_err(capsys)[0].splitlines()) == 20
     cli_env.config_path.write_text("bogus = 1\n", encoding="utf-8")
     assert cli_env.call("config") == 2
     assert "bogus: unknown key" in out_err(capsys)[1]
@@ -383,14 +383,14 @@ def test_doctor(cli_env, capsys) -> None:
     assert cli_env.call("doctor") == 0
     lines = out_err(capsys)[0].splitlines()
     assert [ln.split(":")[0] for ln in lines] == [
-        "ok   python", "ok   git", "ok   agy", "ok   config", "ok   repo", "ok   worktree_dir", "ok   deny"]
-    assert "1.5.0" in lines[2] and str(cli_env.config_path) in lines[3] and str(cli_env.repo) in lines[4]
+        "ok   python", "ok   git", "ok   agy", "ok   codex", "ok   config", "ok   repo", "ok   worktree_dir", "ok   deny"]
+    assert "1.5.0" in lines[2] and str(cli_env.config_path) in lines[4] and str(cli_env.repo) in lines[5]
 
 
 def test_doctor_live_with_fake(cli_env, capsys) -> None:
     assert cli_env.call("doctor", "--live") == 0
     lines = out_err(capsys)[0].splitlines()
-    assert lines[-1].startswith("ok   live: ") and len(lines) == 8
+    assert lines[-2].startswith("ok   live: ") and lines[-1].startswith("ok   codex live: ") and len(lines) == 10
 
 
 def test_doctor_failures(cli_env, capsys, monkeypatch, tmp_path) -> None:
@@ -431,7 +431,7 @@ AGW = [sys.executable, str(REPO_ROOT / "bin" / "agw")]
 
 def test_bin_agw_version_and_run(cli_env) -> None:
     proc = subprocess.run([*AGW, "--version"], capture_output=True, text=True, timeout=60)
-    assert (proc.returncode, proc.stdout) == (0, "agw 0.3.0\n")
+    assert (proc.returncode, proc.stdout) == (0, "agw 0.4.0\n")
     proc = subprocess.run([*AGW, "run", "-"], input=tasks_json(EDIT, READ), capture_output=True, text=True,
                           cwd=cli_env.repo, timeout=120)
     assert proc.returncode == 0, proc.stderr
@@ -441,7 +441,7 @@ def test_bin_agw_version_and_run(cli_env) -> None:
     assert proc.returncode == 0 and proc.stdout.startswith("diff --git")
     proc = subprocess.run([sys.executable, "-m", "agw", "--version"], capture_output=True, text=True,
                           env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}, timeout=60)
-    assert proc.stdout == "agw 0.3.0\n"
+    assert proc.stdout == "agw 0.4.0\n"
 
 
 def test_bin_agw_usage_error_exit_code(cli_env) -> None:

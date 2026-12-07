@@ -1,6 +1,6 @@
 ---
 name: agy-workers
-description: Hand coding or research tasks to Gemini workers on the user's Antigravity accounts through agw, so they can be watched live, redirected mid-run, and routed across two Google accounts by quota. Use whenever the user mentions agy, antigravity, gemini workers, cheap workers, "delegate this", "spawn agents on gemini", or wants parallel background agents for routine work, and ALWAYS before running `agy` yourself for a task.
+description: Hand coding or research tasks to Gemini (agy) or Codex workers through agw, so they can be watched live, redirected mid-run, and routed by quota. Use whenever the user mentions agy, antigravity, gemini agents or workers, codex agents or workers, cheap workers, "delegate this", "spawn agents on gemini", or wants parallel background agents for routine work, and ALWAYS before running `agy` yourself for a task.
 argument-hint: "<what to get done>"
 ---
 
@@ -20,6 +20,9 @@ Never run `agy -p ...` or `agy` directly to do a task. Always `agw run`. A raw `
    - `agw say <run> <task> "<what to do differently>"` to redirect one worker, `agw stop <run> <task>` to stop one
    - offer to follow it with the Monitor tool on `agw watch last`
 5. A task marked `STEERED` was redirected: read its diff before trusting it. A task that shows `via <account>` ran on that Google login.
+
+## Which worker, which model
+The user's words pick the engine: "codex agents" → `"engine": "codex"`; "gemini" / "agy" / "antigravity agents" → `"engine": "agy"`; neither → leave it out. Give every task a `tier` (`light`, `standard`, `heavy`, `max`) by how much thinking it needs; agw turns that into the model and effort. The delegate guide has the rubric.
 
 ## What not to delegate
 Auth, crypto or keys, payments, tenancy, secrets, database migrations, data deletion, deploys, anything ambiguous, and tiny edits a brief would cost more to write than to do. Those stay with Claude and the user.

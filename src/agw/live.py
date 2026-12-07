@@ -14,6 +14,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from agw.codex import item_calls
+
 INBOX_NAME = "inbox.ndjson"
 STEER_MARKER = "agw_steer"            # synthetic event appended to an interrupted segment's events file
 TAIL_BYTES = 256 * 1024
@@ -97,6 +99,11 @@ def _summary(params: Any) -> str:
     return ""
 
 
+def _item_index(item_id: object) -> int:
+    digits = "".join(ch for ch in str(item_id) if ch.isdigit())
+    return int(digits) if digits else -1
+
+
 class Formatter:
     """Stateful: turns one worker's event stream into short display lines (`tag<TAB>text`)."""
 
@@ -105,7 +112,39 @@ class Formatter:
         self.announced: set[int] = set()
         self.names: dict[int, str] = {}
 
+    def _feed_codex(self, evt: dict[str, Any]) -> list[str]:
+        """The same display lines from `codex exec --json` events."""
+        kind = evt.get("type")
+        if kind == "thread.started":
+            return ["start\tcodex"]
+        if kind == "turn.completed":
+            return ["turn\tSUCCESS"]
+        if kind == "turn.failed":
+            error = evt.get("error")
+            message = error.get("message", "") if isinstance(error, dict) else error
+            return [f"turn\tERROR - {_one_line(str(message), 160)}"]
+        item = evt.get("item")
+        if kind not in ("item.started", "item.completed") or not isinstance(item, dict):
+            return []
+        itype, key, done = item.get("type"), _item_index(item.get("id")), kind == "item.completed"
+        if itype == "agent_message" and done:
+            return [f"says\t{_one_line(str(item.get('text', '')), SAY_CAP)}"]
+        out: list[str] = []
+        calls = item_calls(item)
+        if calls and key not in self.announced:
+            self.announced.add(key)
+            for call in calls:
+                prefix = "$ " if call.name == "run_command" else ""
+                out.append(f"{call.name}\t{prefix}{_one_line(_summary(call.params), 200)}".rstrip())
+        if done and itype == "command_execution" and isinstance(item.get("exit_code"), int):
+            code = item["exit_code"]
+            body = [ln for ln in str(item.get("aggregated_output") or "").splitlines() if ln.strip()]
+            out.append(f"result\texit {code}" + (f" - {_one_line(body[-1], 120)}" if code and body else ""))
+        return out
+
     def feed(self, evt: dict[str, Any]) -> list[str]:
+        if "event" not in evt and "type" in evt:
+            return self._feed_codex(evt)
         kind = evt.get("event")
         if kind == "init":
             init = evt.get("init") if isinstance(evt.get("init"), dict) else {}

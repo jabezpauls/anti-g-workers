@@ -6,7 +6,7 @@ It runs only on demand: type `/ag-workers:delegate <task>`. Nothing else is load
 
 ## Account safety
 
-ag-workers only drives the official `agy` CLI. Never use OAuth proxies or token-reuse tools with your Google account: Google treats that as a Terms of Service violation and bans accounts for it.
+ag-workers only drives the official `agy` and `codex` CLIs. Never use OAuth proxies or token-reuse tools with your Google account: Google treats that as a Terms of Service violation and bans accounts for it.
 
 `agw` only invokes the `agy` binary that you installed and logged into. It never reads, copies or proxies agy's credentials or OAuth tokens, and it never calls Google APIs itself.
 
@@ -24,7 +24,7 @@ What the tool does for you:
 
 What does NOT protect you:
 
-- Workers run with `--dangerously-skip-permissions`. They can run any shell command as your user. A command like `echo x > ~/somefile` succeeds (verified); only heuristics or the main-tree snapshot may catch it.
+- agy workers run with `--dangerously-skip-permissions` (Codex workers are sandboxed, see below). They can run any shell command as your user. A command like `echo x > ~/somefile` succeeds (verified); only heuristics or the main-tree snapshot may catch it.
 - A git worktree is not a security boundary.
 - `agy --sandbox` does not confine writes under `--dangerously-skip-permissions` (verified), so it is off by default (`sandbox = false`). It only adds failed first attempts.
 - The deny-rule guardrail covers file tools only. Shell commands can write anywhere your user can.
@@ -170,7 +170,10 @@ Task fields:
 | `constraints` | list of strings | must / must-not rules |
 | `accept` | list of strings | shell commands that must exit 0, run in the worktree. Absent: edit tasks use the config `accept`, read tasks use none. `[]` means none. |
 | `report` | string | what `findings` must cover |
-| `model` | string | overrides `--model` and the config model |
+| `engine` | `"agy"` or `"codex"` | default: config `engine` |
+| `tier` | `"light"`, `"standard"`, `"heavy"`, `"max"` | how hard the task is; picks the model and effort (`agw tiers`) |
+| `effort` | `low` to `ultra` | overrides the tier's effort; agy stops at `xhigh` |
+| `model` | string | overrides `--model`, the tier and the config model |
 | `timeout_seconds` | integer | 60-7200 |
 | `attempt` | integer | default 1; must be at most `1 + retry_limit` |
 
@@ -244,6 +247,30 @@ home = "~/.agy-accounts/b" # an isolated login, created by `agw accounts login b
 - **Isolation:** `bin/agw-isolate` runs agy with its own `HOME`, its own D-Bus session and its own private keyring under the account's folder (agy keeps its login in the desktop keyring, not in `HOME`, so a different `HOME` alone does not separate accounts; this was verified). Your main login is invisible there and a login there never touches it. git, docker and caches still use your real ones. Needs `dbus-run-session`, `gnome-keyring-daemon` and bash.
 - **What agw never does:** it only launches the official `agy`, never reads or copies a credential or token, and never talks to a Google API. You sign each account in yourself. Whether Google's terms allow rotating between accounts to extend usage is your call to make; agw does not hide anything from Google.
 
+## Codex workers (fork addition)
+
+A task can run on the official Codex CLI (`codex exec`) instead of agy: `"engine": "codex"`, `agw run --engine codex`, or `engine = "codex"` in the config. Verified against codex-cli 0.174.0; sign in with `codex login` first. Worktrees, scope checks, acceptance commands, `ps`/`watch`/`dash`/`say`/`stop`, `show` and `apply` work the same.
+
+- **Sandbox.** Unlike agy workers, Codex workers run inside Codex's OS sandbox: read tasks read-only, edit tasks may write their worktree and a private `TMPDIR`, with no network unless `codex_network = true`. agw never passes a `--dangerously-*` flag to Codex. `setup` and `accept` commands still run unsandboxed.
+- **Quota.** `agw accounts` shows the ChatGPT plan's windows (read through `codex app-server`). There is one Codex login, so no failover; a quota or login error stops further Codex tasks and leaves Gemini tasks running. Engines are never swapped automatically.
+- **Redirect** stops the process and resumes the same thread with your message.
+- `agw doctor --live` makes one small real call to each engine.
+
+### Tiers
+
+| tier | agy | codex (model / effort) |
+|---|---|---|
+| `light` | `gemini-4-hydrogen-low` | `gpt-6-luna` / low |
+| `standard` | `gemini-4-hydrogen-medium` | `gpt-6.2-sol` / medium |
+| `heavy` | `gemini-4-hydrogen-high` | `gpt-6.2-sol` / high |
+| `max` | `gemini-4-hydrogen-xhigh` | `gpt-6.2-astra` / high |
+
+Override single entries with `[tiers.agy]` / `[tiers.codex]` (`"model"`, or for Codex `"model@effort"`). Model order of precedence: task `model`, `--model` (default engine only), tier, configured default.
+
+### Codex as the planner
+
+Codex can also drive agw, with the skill and rule in `user-setup/codex/`. agw needs network, so Codex has to run it outside its sandbox and asks you to approve; inside the sandbox `agw run` and `agw accounts` exit 3 and say so.
+
 ## Configuration
 
 Config is merged in this order, and later wins (lists are replaced, not merged):
@@ -251,7 +278,7 @@ Config is merged in this order, and later wins (lists are replaced, not merged):
 1. built-in defaults
 2. the user file: `$AGW_CONFIG` if set; otherwise on Windows `%APPDATA%\agw\config.toml`; otherwise `$XDG_CONFIG_HOME/agw/config.toml`; otherwise `~/.config/agw/config.toml`
 3. the project file `<repo root>/.agw.toml`
-4. CLI overrides (`--model`, `--parallel`)
+4. CLI overrides (`--parallel`, `--engine`; `--model` applies to tasks of the default engine)
 
 A missing file is fine. The environment variable `AGW_AGY`, if set, replaces `agy_path`. Unknown keys or wrong types are errors (exit 2). Run `agw config` to see the effective values and where each came from.
 
@@ -269,6 +296,12 @@ A missing file is fine. The environment variable `AGW_AGY`, if set, replaces `ag
 | `accounts` | tables | `{}` | `[accounts.NAME]` with optional `home`; at least two enable routing |
 | `quota_floor` | int | `5` | 0-50 |
 | `usage_ttl_seconds` | int | `60` | 0-3600 |
+| `engine` | string | `"agy"` | `agy` or `codex` |
+| `codex_path` | string or list of strings | `"codex"` | executable, or argv prefix |
+| `codex_model` | string | `""` | `""` means Codex's own configured model |
+| `codex_effort` | string | `""` | empty, or `low` to `ultra` |
+| `codex_network` | bool | `false` | network inside the Codex edit sandbox |
+| `tiers` | tables | `{}` | `[tiers.agy]` / `[tiers.codex]` overrides |
 | `agy_path` | string or list of strings | `"agy"` | executable, or argv prefix |
 | `worktree_dir` | string | `""` | `""` means `<system temp dir>/agw-<user>`; `~` expanded; a relative path resolves against the directory of the config file that set it. Created with mode 0700 and checked (see the safety model) |
 

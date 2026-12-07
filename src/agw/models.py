@@ -14,6 +14,9 @@ EXIT_INTERRUPTED = 130
 
 # ---- enums (as tuples of allowed strings) -----------------------------------------------------
 MODES = ("read", "edit")
+TIERS = ("light", "standard", "heavy", "max")          # how hard a task is; agw.routing maps it to a model
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+ENGINES = ("agy", "codex")             # who runs a task: Antigravity (Gemini) or the Codex CLI
 TASK_STATUSES = ("ok", "failed", "error", "timeout", "skipped")
 REPORT_STATUSES = ("done", "partial", "blocked")      # Report.status may also be "missing"
 OUTCOME_KINDS = ("ok", "timeout", "interrupted", "quota", "auth", "model", "error")
@@ -108,6 +111,12 @@ class Config:
     accounts: dict[str, str] = field(default_factory=dict)   # name -> isolated HOME ("" = the normal login); see accounts.py
     quota_floor: int = 5                     # an account with less than this % left (5h or weekly) is skipped
     usage_ttl_seconds: int = 60              # how long a `agy usage` reading is reused
+    engine: str = "agy"                      # default engine for tasks that name none
+    codex_path: list[str] = field(default_factory=lambda: ["codex"])
+    codex_model: str = ""                    # "" = whatever ~/.codex/config.toml says
+    codex_effort: str = ""                   # "" likewise
+    codex_network: bool = False              # let codex edit workers use the network inside their sandbox
+    tiers: dict[str, dict[str, str]] = field(default_factory=dict)   # overrides of agw.routing.DEFAULT_TIERS
     sources: dict[str, str] = field(default_factory=dict)   # key -> "default" | "<file path>" | "env" | "cli"
 
 
@@ -127,6 +136,9 @@ class Task:
     model: str | None = None
     timeout_seconds: int | None = None
     attempt: int = 1
+    engine: str | None = None                # None = config.engine
+    tier: str | None = None                  # None = the configured default model and effort
+    effort: str | None = None
 
 
 @dataclass
@@ -215,6 +227,9 @@ class TaskResult:
     task_dir: str = ""
     worker_ran: bool = False                 # True if agy was started for this task
     account: str = ""                        # which Google login ran it ("" when only one is configured)
+    engine: str = "agy"
+    effort: str = ""
+    tier: str = ""
 
 
 @dataclass
