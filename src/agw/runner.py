@@ -877,7 +877,7 @@ def execute_run(taskset: TaskSet, config: Config, repo: RepoInfo, *, model_overr
     routes = {task.id: dataclasses.asdict(routing.resolve(task, config, model_override)) for task in taskset.tasks}
     registry.register_repo(repo.main_root)
     run_json: dict[str, Any] = {"run_id": run_id, "pid": os.getpid(), "status": "running", "started": started,
-                                "worktree_root": worktree_root, "origin": origin, "routes": routes}
+                                "worktree_root": worktree_root, "main_root": repo.main_root, "origin": origin, "routes": routes}
     start_token = process_start_time(os.getpid())
     if start_token:
         run_json["pid_start"] = start_token

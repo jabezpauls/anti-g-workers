@@ -203,6 +203,9 @@ class App:
 
     def apply(self, body: dict[str, Any]) -> Any:
         repo, run_dir, task = self.task_dir(body)
+        owner = dashboard.owner_of(registry.read_json(run_dir / "run.json", {}), [repo.main_root])
+        if os.path.realpath(owner or "/") != os.path.realpath(repo.main_root):
+            raise ApiError(409, "this run belongs to another worktree; apply it from there with `agw apply`")
         patch = run_dir / task / "diff.patch"
         if not patch.is_file() or not (run_dir / task / "result.json").is_file():
             raise ApiError(409, "there is no finished patch to apply")

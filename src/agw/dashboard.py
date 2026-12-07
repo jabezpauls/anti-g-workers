@@ -103,6 +103,7 @@ def run_view(run_dir: pathlib.Path, is_alive: bool) -> dict[str, Any]:
         "origin": info.get("origin") if isinstance(info.get("origin"), dict) else {},
         "flags": [f"{f.get('code', '')}: {f.get('detail', '')}" for f in info.get("flags", [])
                   if isinstance(f, dict)],
+        "main_root": str(info.get("main_root", "")), "worktree_root": str(info.get("worktree_root", "")),
         "archived": False, "agents": agents,
     }
 
@@ -136,33 +137,58 @@ def archive_record(run_dir: pathlib.Path) -> dict[str, Any]:
     return view
 
 
-def repo_runs(key: str, repo: RepoInfo) -> list[dict[str, Any]]:
+def owner_of(run: dict[str, Any], checkouts: list[str]) -> str:
+    """The checkout that started a run. Worktrees of one repository share its runs, so the folder the run was
+    listed from says nothing. "" when it cannot be told."""
     from agw import runner                          # late: runner imports this module to archive runs
 
-    names = runner._run_names(repo)[:RUNS_PER_REPO]
+    if run.get("main_root"):
+        return str(run["main_root"])
+    slug = os.path.basename(os.path.dirname(str(run.get("worktree_root", ""))))     # runs from older versions
+    return next((path for path in checkouts if slug and runner.repo_slug(path) == slug), "")
+
+
+def repo_runs(repos: dict[str, RepoInfo]) -> list[dict[str, Any]]:
+    """The runs of one repository, each listed once. `repos`: registry id -> checkout, all sharing one git dir."""
+    from agw import runner
+
+    first = next(iter(repos.values()))
+    names = runner._run_names(first)[:RUNS_PER_REPO]
     runs = []
     for name in names:
-        run_dir = runner.runs_root(repo) / name
+        run_dir = runner.runs_root(first) / name
         runs.append(run_view(run_dir, runner.is_run_alive(_json(run_dir / "run.json"))))
     seen = set(names)
-    for record in registry.history(key)[-RUNS_PER_REPO:]:
-        if record.get("run_id") not in seen:
-            runs.append(record)
+    for key in repos:
+        for record in registry.history(key)[-RUNS_PER_REPO:]:
+            if record.get("run_id") not in seen:
+                seen.add(record.get("run_id"))
+                runs.append(record)
     return runs
 
 
 def sessions() -> dict[str, Any]:
     """Every known project's runs, grouped by the planner session that started them."""
+    shared: dict[str, dict[str, RepoInfo]] = {}              # git dir -> its checkouts that agw has seen
+    for key in registry.repos():
+        repo = open_repo(key)
+        if repo is not None:
+            shared.setdefault(os.path.realpath(repo.common_dir), {})[key] = repo
     groups: dict[str, dict[str, Any]] = {}
     projects = []
-    for key, root in registry.repos().items():
-        repo = open_repo(key)
-        if repo is None:
-            continue
-        name = os.path.basename(repo.main_root) or repo.main_root
-        projects.append({"id": key, "name": name, "path": repo.main_root})
-        for run in repo_runs(key, repo):
-            run["repo"], run["repo_name"], run["repo_path"] = key, name, repo.main_root
+    for repos in shared.values():
+        paths = {repo.main_root: key for key, repo in repos.items()}
+        projects.extend({"id": key, "name": os.path.basename(path) or path, "path": path}
+                        for path, key in paths.items())
+        for run in repo_runs(repos):
+            owner = owner_of(run, list(paths))
+            key = paths.get(owner)
+            if key is None:                     # owner unknown or gone: show the run, but offer nothing to apply
+                key = next(iter(repos))
+                for agent in run["agents"]:
+                    agent["has_patch"] = False
+            path = owner or repos[key].main_root
+            run["repo"], run["repo_name"], run["repo_path"] = key, os.path.basename(path) or path, path
             planner = run["origin"].get("planner") or "terminal"
             session = run["origin"].get("session") or ""
             group_id = f"{planner}:{session or key}"
@@ -179,7 +205,8 @@ def sessions() -> dict[str, Any]:
         group["running"] = sum(1 for a in agents if a["state"] in ("running", "pending"))
         group["agents"] = len(agents)
     ordered = sorted(groups.values(), key=lambda g: (g["running"] > 0, g["updated"]), reverse=True)
-    return {"sessions": ordered, "projects": list(reversed(projects))}
+    order = {key: i for i, key in enumerate(registry.repos())}
+    return {"sessions": ordered, "projects": sorted(projects, key=lambda p: order.get(p["id"], 0), reverse=True)}
 
 
 def history_detail(key: str, run_id: str, task_id: str) -> dict[str, Any] | None:

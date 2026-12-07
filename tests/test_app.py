@@ -12,6 +12,8 @@ import pytest
 from agw import app, dashboard, registry, server
 from agw.cli import main
 
+from conftest import run_git
+
 TOKEN = "test-token-for-the-suite"
 EDIT = {"id": "fix", "mode": "edit", "engine": "codex", "title": "Fix it", "goal": "change app.py",
         "accept": ["test -f app.py"]}
@@ -200,3 +202,16 @@ def test_server_does_not_inherit_planner_sessions_or_tokens() -> None:
     env = {"PATH": "/bin", "CODEX_HOME": "/c", "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_MESSAGING_TOKEN": "t",
            "CODEX_THREAD_ID": "x", "CLAUDECODE": "1", "AGW_STATE_DIR": "/s"}
     assert set(app.server_env(env)) == {"PATH", "CODEX_HOME", "AGW_STATE_DIR"}
+
+
+def test_worktrees_share_runs_but_each_run_is_listed_once_under_its_owner(web, ran) -> None:
+    other = ran.root / "second-worktree"
+    run_git(["worktree", "add", "-q", "--detach", str(other)], ran.repo)
+    other_key = registry.register_repo(str(other))
+    data = web("/api/state")[1]
+    [session] = data["sessions"]
+    [run] = session["runs"]
+    assert session["agents"] == 2 and run["repo_path"] == str(ran.repo) and len(data["projects"]) == 2
+    ref = {"repo": other_key, "run": run["run_id"], "task": "fix"}
+    assert web("/api/apply", ref)[0] == 409 and (other / "app.py").read_text() != "x = 1\n"
+    assert web("/api/apply", {**ref, "repo": run["repo"]})[0] == 200
