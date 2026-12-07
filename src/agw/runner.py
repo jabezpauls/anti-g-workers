@@ -20,7 +20,7 @@ import typing
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from agw import codex, routing
+from agw import codex, dashboard, registry, routing
 from agw.accounts import Account, Router
 from agw.agy import build_argv, build_settings, parse_stream, run_agy
 from agw.brief import effective_accept, render_brief
@@ -365,7 +365,14 @@ def _remove_run(repo: RepoInfo, config: Config, run_id: str) -> int:
         if name == run_id:
             _remove_worktree_root(repo, root)
     prune_worktrees(repo)
-    return _delete_run_branches(repo, run_id, rmtree_dir=runs_root(repo) / run_id)
+    run_dir = runs_root(repo) / run_id
+    if (run_dir / "tasks.json").is_file():                       # keep it visible in the app's history
+        try:
+            key = registry.register_repo(repo.main_root)
+            registry.save_history(key, run_id, dashboard.archive_record(run_dir))
+        except Exception:  # noqa: BLE001 - history must never block a clean
+            pass
+    return _delete_run_branches(repo, run_id, rmtree_dir=run_dir)
 
 
 def _delete_run_branches(repo: RepoInfo, run_id: str, rmtree_dir: pathlib.Path | None = None) -> int:
@@ -610,6 +617,13 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
                 res.account = account.name
                 _say(ctx, f"[agw] {task.id} account {account.name} ({why})")
 
+    began = time.time()
+
+    def note_meta() -> None:
+        _write_json(task_dir / "meta.json", {"started_at": began, "account": res.account})
+
+    note_meta()
+
     def command(conversation: str = "") -> list[str]:
         """The argv for one turn of this worker, resuming `conversation` when given."""
         if is_codex:
@@ -689,6 +703,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
                 account = nxt[0]
                 tried.append(account.name)
                 res.account = account.name
+                note_meta()
                 cur_conv = ""
                 argv = command()
                 brief = brief0 + "".join("\n\n" + n for n in notes)
@@ -858,8 +873,11 @@ def execute_run(taskset: TaskSet, config: Config, repo: RepoInfo, *, model_overr
 
     worktree_root = os.path.join(config.worktree_dir, repo_slug(repo.main_root), run_id)
     started = datetime.datetime.now().isoformat(timespec="seconds")
+    origin = registry.origin()
+    routes = {task.id: dataclasses.asdict(routing.resolve(task, config, model_override)) for task in taskset.tasks}
+    registry.register_repo(repo.main_root)
     run_json: dict[str, Any] = {"run_id": run_id, "pid": os.getpid(), "status": "running", "started": started,
-                                "worktree_root": worktree_root}
+                                "worktree_root": worktree_root, "origin": origin, "routes": routes}
     start_token = process_start_time(os.getpid())
     if start_token:
         run_json["pid_start"] = start_token
@@ -920,7 +938,8 @@ def execute_run(taskset: TaskSet, config: Config, repo: RepoInfo, *, model_overr
             run_id=run_id, base_sha=base_sha, base_ref=base_ref, main_root=repo.main_root, started=started,
             duration_seconds=time.monotonic() - t0, tasks=results, flags=flags,
             exit_code=_exit_code(results, flags, cancel), status="interrupted" if interrupted else "done",
-            pid=os.getpid(), pid_start=start_token or "", retry_limit=config.retry_limit)
+            pid=os.getpid(), pid_start=start_token or "", retry_limit=config.retry_limit, origin=origin,
+            routes=routes)
         _write_text(run_dir / "summary.txt", render_summary(result))
         _write_json(run_dir / "run.json", to_jsonable(result))
         return result

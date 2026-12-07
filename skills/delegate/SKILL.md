@@ -99,7 +99,7 @@ AGW_TASKS
 ```
 
 As soon as the run has started, tell the user how to watch it, with the real run id (run `agw ps` once to get it):
-- `agw dash` in another terminal: full-screen, pick a worker, see its live feed, press `s` to redirect it or `x` to stop it.
+- `agw` opens the app (sessions, live agents, usage). `agw dash` in another terminal: full-screen, pick a worker, see its live feed, press `s` to redirect it or `x` to stop it.
 - `agw watch` for a plain live feed, or `! agw watch last` inside this session.
 - `agw say <run> <task> "<what to do differently>"` redirects one worker: it is interrupted within a second and resumes its own conversation with the message (a command it was running is killed). `agw stop <run> <task>` stops one worker and leaves the others running.
 To follow along yourself without polling, start `agw watch last` with the Monitor tool when it is available; each line it prints arrives as a notification. A run whose workers were redirected shows the flag `STEERED`: read that task's diff before trusting it, because it no longer matches the original brief exactly.

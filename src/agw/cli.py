@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import signal
@@ -325,6 +326,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if not os.path.isfile(patch):
         raise _fail(f"task {args.task} has no diff.patch (it produced no changes); nothing to apply", EXIT_USAGE)
     how, stderr = apply_patch(repo.main_root, patch)
+    if how in ("applied", "applied-3way"):
+        pathlib.Path(task_dir, "applied").touch()                # so the app can show it is already in the tree
     if how == "applied":
         count = len(result.diff.files) if result.diff else 0
         _emit(f"applied {args.task} ({count} {'file' if count == 1 else 'files'}) to working tree; not committed\n")
@@ -548,6 +551,30 @@ def _repo_or_none() -> RepoInfo | None:
         return repo_info(os.getcwd())
     except (GitError, OSError):
         return None
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    from agw import app                                      # only the app needs the server modules
+
+    try:
+        if args.install:
+            _emit(f"added to the app menu: {app.install_launcher()}\n")
+        elif args.stop:
+            _emit("stopped\n" if app.stop(args.port) else "not running\n")
+        elif args.foreground:
+            app.serve(args.port)
+        else:
+            _refuse_in_codex_sandbox()
+            app.register_cwd()
+            app.start(args.port)
+            if args.no_open:
+                _emit(f"running on http://127.0.0.1:{args.port} (open it with `agw`)\n")
+            else:
+                app.open_window(args.port)
+                _emit(f"agw app opened (http://127.0.0.1:{args.port}); `agw ui --stop` stops the server\n")
+    except app.AppError as exc:
+        raise _fail(str(exc), EXIT_ENV) from exc
+    return EXIT_OK
 
 
 def cmd_tiers(_args: argparse.Namespace) -> int:
@@ -798,6 +825,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--live", action="store_true", help="also make one real, tiny agy call")
     p.set_defaults(func=cmd_doctor)
 
+    p = sub.add_parser("ui", help="open the app (also what plain `agw` does)")
+    p.add_argument("--port", type=int, default=7777)
+    p.add_argument("--no-open", action="store_true", help="start the server without opening a window")
+    p.add_argument("--foreground", action="store_true", help="run the server in this terminal")
+    p.add_argument("--stop", action="store_true", help="stop the background server")
+    p.add_argument("--install", action="store_true", help="add agw to the desktop app menu (Linux)")
+    p.set_defaults(func=cmd_ui)
+
     p = sub.add_parser("tiers", help="print which model and effort each task tier runs on")
     p.set_defaults(func=cmd_tiers)
 
@@ -809,6 +844,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run agw. Returns the process exit code (it never calls sys.exit itself)."""
     parser = build_parser()
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv and sys.stdin.isatty() and sys.stdout.isatty():
+        argv = ["ui"]                                        # a person typing `agw` wants the app
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:

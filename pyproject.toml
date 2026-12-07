@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ag-workers"
-version = "0.4.0"
+version = "0.5.0"
 description = "Delegate well-specified work from Claude Code to Gemini workers via the official Antigravity agy CLI."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -24,3 +24,6 @@ where = ["src"]
 testpaths = ["tests"]
 pythonpath = ["src", "tests"]
 markers = ["live: real agy end-to-end test; runs only with AGW_LIVE=1"]
+
+[tool.setuptools.package-data]
+agw = ["web/*"]
