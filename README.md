@@ -225,7 +225,7 @@ Workers are visible while they run, and you can change course without waiting fo
 
 How a redirect works (verified against agy 1.5.24): a message sent to a worker that is mid-turn is queued by agy and only applied after the turn ends, so agw does not rely on that. `agw say` writes to the task's `inbox.ndjson`; the runner sees it within about 0.2 s, stops the worker's process group (a command it was running is killed), keeps the interrupted segment as `events.sN.ndjson`, and starts agy again with `--conversation <id>` and your message, so the worker keeps everything it had learned. At most 5 redirects per task. The task result carries the info flag `STEERED`: the diff may no longer match the original brief, so read it.
 
-Inside Claude Code: `/ag-workers:watch` prints the current state; `! agw watch last` streams the feed into the session; the delegate skill tells you the commands as soon as a run starts and can follow a run with the Monitor tool.
+The app (below) shows the same things in a window. Inside Claude Code: `/ag-workers:watch` prints the current state; `! agw watch last` streams the feed into the session; the delegate skill tells you the commands as soon as a run starts and can follow a run with the Monitor tool.
 
 ## Two or more Google accounts (fork addition)
 
@@ -246,6 +246,21 @@ home = "~/.agy-accounts/b" # an isolated login, created by `agw accounts login b
 - **Failover:** if a worker hits a quota error, that account is remembered as exhausted until its window resets (kept in `~/.cache/agw/accounts.json`), and the task restarts on the next best account from its original brief plus any redirects. A conversation belongs to one account, so it cannot be resumed on another. The summary shows `via <account>`; the task directory keeps `account.log` and the abandoned `events.qN.ndjson`.
 - **Isolation:** `bin/agw-isolate` runs agy with its own `HOME`, its own D-Bus session and its own private keyring under the account's folder (agy keeps its login in the desktop keyring, not in `HOME`, so a different `HOME` alone does not separate accounts; this was verified). Your main login is invisible there and a login there never touches it. git, docker and caches still use your real ones. Needs `dbus-run-session`, `gnome-keyring-daemon` and bash.
 - **What agw never does:** it only launches the official `agy`, never reads or copies a credential or token, and never talks to a Google API. You sign each account in yourself. Whether Google's terms allow rotating between accounts to extend usage is your call to make; agw does not hide anything from Google.
+
+## The app (fork addition)
+
+Type `agw` in a terminal (or `agw ui`) and the app opens in its own window: a local server on `http://127.0.0.1:7777` plus a Chromium `--app` window (your default browser if there is none). `agw ui --install` adds it to the Linux app menu.
+
+- **Sessions:** one section per Claude Code session, Codex session, terminal or app, with Gemini and Codex agents side by side.
+- **Agent:** live activity, result, diff, brief and logs; redirect, stop, apply (never commits) and clean up.
+- **Usage:** five-hour and weekly quota for every Google account and Codex, and tokens by model.
+- **New agent:** project, engine, difficulty, read or edit, and a goal.
+
+Projects appear once they have had a run with this version, or when you open `agw` inside them or add them in the app. `agw clean` removes a run's files and branches; a bounded copy (activity, report, diff) stays visible as history in `~/.local/state/agw`.
+
+`agw ui --stop` stops the server, `--no-open` only starts it, `--port` changes the port, `--foreground` runs it in the terminal.
+
+**Security.** The app can start agents and change your working tree, so: it listens on 127.0.0.1 only and checks the `Host` and `Origin` headers; every API call needs a secret token kept in a 0600 file; the window URL carries a single-use ticket, not the token; the page loads nothing from the internet and renders agent output as text only. The page cannot pass shell commands: a project's own `setup` and `accept` still run, as on the command line. Anyone who can run programs as your user already has that token.
 
 ## Codex workers (fork addition)
 

@@ -16,7 +16,7 @@ Never run `agy -p ...` or `agy` directly to do a task. Always `agw run`. A raw `
 2. Before the run: `agw doctor` once per session, and `agw accounts` to see both logins and which gets the next task. If `agw` is not found, use `~/.local/bin/agw`. If the plugin skills are missing, tell the user to run `/reload-plugins`.
 3. The repo must be a git repo with commits. Commit first, or set `"snapshot_dirty": true` in the tasks file (tracked files only).
 4. Start the run in the background. Then tell the user, with the real run id from `agw ps`:
-   - `cd <repo> && agw dash` in a second terminal (runs are stored per repository, so it must be run inside that repo)
+   - type `agw` to open the app and watch it (or `cd <repo> && agw dash` in a terminal); do not open it yourself
    - `agw say <run> <task> "<what to do differently>"` to redirect one worker, `agw stop <run> <task>` to stop one
    - offer to follow it with the Monitor tool on `agw watch last`
 5. A task marked `STEERED` was redirected: read its diff before trusting it. A task that shows `via <account>` ran on that Google login.

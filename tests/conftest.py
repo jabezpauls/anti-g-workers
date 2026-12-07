@@ -116,6 +116,9 @@ def agw_env(tmp_path: pathlib.Path, git_repo: pathlib.Path, monkeypatch: pytest.
         state_dir=pathlib.Path(real(state_dir)),
     )
     monkeypatch.delenv("CODEX_SANDBOX_NETWORK_DISABLED", raising=False)
+    monkeypatch.setenv("AGW_STATE_DIR", str(root / "state"))
+    for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "AGW_ORIGIN"):
+        monkeypatch.delenv(name, raising=False)
     env.write_config()
     env.set_scenarios()
     monkeypatch.setenv("AGW_CONFIG", str(env.config_path))

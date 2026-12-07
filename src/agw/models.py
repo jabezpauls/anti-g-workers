@@ -247,6 +247,8 @@ class RunResult:
     pid: int = 0
     pid_start: str = ""                      # process start-time token, guards against pid reuse
     retry_limit: int = 2
+    origin: dict[str, str] = field(default_factory=dict)         # planner and session that started the run
+    routes: dict[str, dict] = field(default_factory=dict)        # task id -> engine, model, effort, tier
 
 
 def to_jsonable(obj: Any) -> Any:

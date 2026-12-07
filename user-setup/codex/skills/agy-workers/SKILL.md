@@ -19,7 +19,7 @@ Gemini workers do the bulk work; you plan, verify and integrate. The tool is `ag
 2. Before the run: `agw doctor` once per session, and `agw accounts` to see quotas. If `agw` is not found, use `~/.local/bin/agw`.
 3. The repo must be a git repo with commits. Commit first, or set `"snapshot_dirty": true` in the tasks file (tracked files only).
 4. After starting, tell the user, with the real run id from `agw ps`:
-   - `cd <repo> && agw dash` in a second terminal (runs are stored per repository)
+   - type `agw` to open the app and watch it (or `cd <repo> && agw dash` in a terminal); do not open it yourself
    - `agw say <run> <task> "<what to do differently>"` to redirect one worker, `agw stop <run> <task>` to stop one
 5. A task marked `STEERED` was redirected: read its diff before trusting it.
 
