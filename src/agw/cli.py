@@ -6,9 +6,11 @@ import contextlib
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,9 @@ from agw import __version__, runner
 from agw.agy import check_available, live_check, parse_stream
 from agw.config import (PROJECT_CONFIG_NAME, ConfigError, default_worktree_dir, load_config, render_config,
                         user_config_path, worktree_dir_problem)
+from agw import codex, live
+from agw.routing import check_routes, render_tiers
+from agw.accounts import ISOLATE_BIN, Account, Router
 from agw.gitops import GitError, RepoInfo, apply_patch, repo_info
 from agw.models import (EXIT_ENV, EXIT_INTERRUPTED, EXIT_OK, EXIT_TASKS_FAILED, EXIT_USAGE, Config, task_result_from_dict,
                         to_jsonable)
@@ -182,21 +187,50 @@ def _load_tasks(source: str):
         raise _fail("\n".join(exc.errors), EXIT_USAGE) from exc
 
 
+_SANDBOXED = ("running inside Codex's sandbox (no network). Run this agw command outside the sandbox: "
+              "request escalated permissions for it.")
+
+
+def _in_codex_sandbox() -> bool:
+    """True when Codex's sandbox is actually blocking us. The variable alone does not say so: Codex leaves
+    CODEX_SANDBOX_NETWORK_DISABLED set on commands it runs outside the sandbox, so try to open a socket too."""
+    if not os.environ.get("CODEX_SANDBOX_NETWORK_DISABLED"):
+        return False
+    try:
+        socket.socket().close()
+    except PermissionError:
+        return True
+    return False
+
+
+def _refuse_in_codex_sandbox() -> None:
+    """Without network every worker would fail one by one, so say why up front."""
+    if _in_codex_sandbox():
+        raise _fail(_SANDBOXED, EXIT_ENV)
+
+
 def cmd_run(args: argparse.Namespace) -> int:
+    _refuse_in_codex_sandbox()
     repo = _repo(require_commits=True)
-    config = _config(repo, {"model": args.model, "max_parallel": args.parallel})
+    config = _config(repo, {"max_parallel": args.parallel, "engine": args.engine})
+    if args.model == "":
+        raise _fail("--model: must not be empty", EXIT_USAGE)
     taskset = _load_tasks(args.tasks)
-    problems = check_attempts(taskset, config.retry_limit)
+    problems = check_attempts(taskset, config.retry_limit) + check_routes(taskset, config, args.model)
     if problems:
         raise _fail("\n".join(problems), EXIT_USAGE)
-    available, detail = check_available(config.agy_path)
-    if not available:
-        raise _fail(detail, EXIT_ENV)
+    engines = {task.engine or config.engine for task in taskset.tasks}
+    checks = [(check_available, config.agy_path, "agy"), (codex.check_available, config.codex_path, "codex")]
+    for check, path, engine in checks:
+        if engine in engines:
+            available, detail = check(path)
+            if not available:
+                raise _fail(detail, EXIT_ENV)
 
     cancel = threading.Event()
     try:
         with _cancel_on_signals(cancel):
-            result = runner.execute_run(taskset, config, repo, cancel=cancel,
+            result = runner.execute_run(taskset, config, repo, model_override=args.model, cancel=cancel,
                                         progress=sys.stderr if args.progress else None)
     except runner.RunError as exc:
         raise _fail(str(exc), exc.exit_code) from exc
@@ -292,6 +326,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if not os.path.isfile(patch):
         raise _fail(f"task {args.task} has no diff.patch (it produced no changes); nothing to apply", EXIT_USAGE)
     how, stderr = apply_patch(repo.main_root, patch)
+    if how in ("applied", "applied-3way"):
+        pathlib.Path(task_dir, "applied").touch()                # so the app can show it is already in the tree
     if how == "applied":
         count = len(result.diff.files) if result.diff else 0
         _emit(f"applied {args.task} ({count} {'file' if count == 1 else 'files'}) to working tree; not committed\n")
@@ -324,6 +360,190 @@ def cmd_clean(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ---- live view and control (ps, watch, dash, say, stop) -----------------------------------------------------------
+
+def _run_alive(repo: RepoInfo, run_id: str) -> bool:
+    return runner.is_run_alive(runner.load_run(repo, run_id))
+
+
+def _live_runs(repo: RepoInfo, include_latest: bool) -> list[str]:
+    """Ids of the runs that are running now; with `include_latest`, the newest run when none is."""
+    names = runner._run_names(repo)
+    alive = [n for n in names if _run_alive(repo, n)]
+    return alive or (names[:1] if include_latest else [])
+
+
+def cmd_ps(args: argparse.Namespace) -> int:
+    repo = _repo()
+    lines: list[str] = []
+    all_rows: list[dict] = []
+    for run_id in _live_runs(repo, include_latest=args.all):
+        run_dir = runner.runs_root(repo) / run_id
+        rows = live.task_states(run_dir, _run_alive(repo, run_id))
+        all_rows.extend(rows)
+        for r in rows:
+            idle = live.fmt_idle(r["idle"])
+            last = r["last"] if r["state"] == "running" else ""
+            lines.append(f"{run_id}  {r['id']:<22} {r['state']:<9} {idle:>5}  {last}".rstrip())
+    if args.line:
+        _emit(live.status_line(all_rows) + ("\n" if all_rows else ""))
+        return EXIT_OK
+    _emit("\n".join(lines) + "\n" if lines else "no workers running\n")
+    return EXIT_OK
+
+
+def _pick_run_dir(repo: RepoInfo, run: str | None):
+    run_id = _resolve_run(repo, run or "last")
+    return run_id, runner.runs_root(repo) / run_id
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    repo = _repo()
+    run_id, run_dir = _pick_run_dir(repo, args.run)
+    rows = live.task_states(run_dir, _run_alive(repo, run_id))
+    ids = [r["id"] for r in rows]
+    if args.task:
+        if args.task not in ids:
+            raise _fail(f"unknown task '{args.task}' in run {run_id}", EXIT_USAGE)
+        ids = [args.task]
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+    followers = {tid: live.Follower(run_dir / tid) for tid in ids}
+    width = max((len(t) for t in ids), default=0)
+
+    def show(tid: str, line: str) -> None:
+        tag, _, text = line.partition("\t")
+        prefix = f"{tid:<{width}} | " if len(ids) > 1 else ""
+        _emit(prefix + live.paint(tag, f"{tag:<12} {text}", color) + "\n")
+
+    try:
+        while True:
+            for tid, follower in followers.items():
+                for line in follower.poll():
+                    show(tid, line)
+            if args.once:
+                return EXIT_OK
+            states = live.task_states(run_dir, _run_alive(repo, run_id))
+            if all(r["state"] not in ("running", "pending") for r in states if r["id"] in ids):
+                for tid, follower in followers.items():          # one last read after the final event
+                    for line in follower.poll():
+                        show(tid, line)
+                _emit("-- all watched tasks finished --\n")
+                return EXIT_OK
+            threading.Event().wait(0.5)
+    except KeyboardInterrupt:
+        return EXIT_OK
+
+
+def cmd_dash(args: argparse.Namespace) -> int:
+    if not sys.stdout.isatty():
+        raise _fail("agw dash needs a terminal; use `agw watch` for plain output", EXIT_USAGE)
+    repo = _repo()
+    run_id, run_dir = _pick_run_dir(repo, args.run)
+    return live.dash(run_dir, lambda: _run_alive(repo, run_id), args.task)
+
+
+def _control_target(args: argparse.Namespace) -> tuple[str, str]:
+    repo = _repo()
+    run_id = _resolve_run(repo, args.run)
+    task_dir = _task_dir(repo, run_id, args.task)
+    if os.path.isfile(os.path.join(task_dir, "result.json")):
+        raise _fail(f"task {args.task} has already finished", EXIT_USAGE)
+    if not _run_alive(repo, run_id):
+        raise _fail(f"run {run_id} is not running", EXIT_USAGE)
+    return run_id, task_dir
+
+
+def cmd_say(args: argparse.Namespace) -> int:
+    text = " ".join(args.message).strip()
+    if not text:
+        raise _fail("empty message", EXIT_USAGE)
+    run_id, task_dir = _control_target(args)
+    live.send_control(task_dir, "steer", text)
+    _emit(f"sent to {args.task} (run {run_id}). The worker is interrupted within a second and resumes its "
+          "conversation with your message; a command it was running is killed.\n")
+    return EXIT_OK
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    run_id, task_dir = _control_target(args)
+    live.send_control(task_dir, "stop")
+    _emit(f"stop sent to {args.task} (run {run_id}); the other tasks keep running\n")
+    return EXIT_OK
+
+
+# ---- accounts ------------------------------------------------------------------------------------------------------
+
+def _router(config: Config) -> Router:
+    if not config.accounts:
+        raise _fail("no accounts configured; add [accounts.NAME] sections to your agw config (see README)", EXIT_USAGE)
+    accounts = [Account(n, h) for n, h in config.accounts.items()]
+    return Router(accounts, config.agy_path, floor=config.quota_floor, ttl=config.usage_ttl_seconds)
+
+
+def _reset_text(epoch: float | None) -> str:
+    if not epoch:
+        return "-"
+    secs = int(epoch - __import__("time").time())
+    if secs <= 0:
+        return "now"
+    return f"{secs // 86400}d{secs % 86400 // 3600:02d}h" if secs >= 86400 else f"{secs // 3600}h{secs % 3600 // 60:02d}m"
+
+
+def cmd_accounts(args: argparse.Namespace) -> int:
+    _refuse_in_codex_sandbox()
+    config = _config(_repo_or_none())
+    if args.action == "login":
+        if not args.name:
+            raise _fail("usage: agw accounts login NAME", EXIT_USAGE)
+        if args.name not in config.accounts:
+            raise _fail(f"unknown account '{args.name}' (configured: {', '.join(config.accounts) or 'none'})", EXIT_USAGE)
+        home = config.accounts[args.name]
+        _err(f"Signing in '{args.name}'. agy prints a URL: open it in a browser, sign in with the Google account for "
+             f"'{args.name}', and paste the code back. Quit agy afterwards." if home else
+             "This is your normal login; run `agy` directly to change it.")
+        argv = [ISOLATE_BIN, home, *config.agy_path] if home else list(config.agy_path)
+        os.execvp(argv[0], argv)
+    router = _router(config)
+    if args.action == "reset":
+        router.clear_exhausted(args.name)
+        _emit("cleared the exhausted marks" + (f" for {args.name}" if args.name else "") + "\n")
+        return EXIT_OK
+    statuses = router.statuses(config.model, fresh=args.fresh)      # all accounts are read at the same time
+    chosen = router.choose(statuses, config.model)
+    rows = [f"{'account':<10} {'state':<14} {'5h left':>7} {'weekly':>7}  {'resets (5h / weekly)':<22} next"]
+    for st in statuses:
+        five = next((r for r in st.usage.rows if r["window"] == "five_hour"
+                     and r["group"].lower().startswith(config.model.split("-")[0])), None)
+        week = next((r for r in st.usage.rows if r["window"] == "weekly"
+                     and r["group"].lower().startswith(config.model.split("-")[0])), None)
+        state = ("not signed in" if not st.usage.signed_in else "exhausted" if st.exhausted_until
+                 else "low" if st.note.startswith("below") else "ok")
+        pct = lambda r: f"{r['pct']}%" if r else "-"       # noqa: E731
+        resets = f"{_reset_text(five['reset'] if five else None)} / {_reset_text(week['reset'] if week else None)}"
+        mark = "<- next task" if chosen and chosen[0].name == st.account.name else ""
+        rows.append(f"{st.account.name:<10} {state:<14} {pct(five):>7} {pct(week):>7}  {resets:<22} {mark}")
+        if st.usage.error and st.usage.signed_in:
+            rows.append(f"           ! {st.usage.error}")
+        if st.exhausted_until:
+            rows.append(f"           marked exhausted for ~{_reset_text(st.exhausted_until)}")
+    if codex.check_available(config.codex_path)[0]:
+        usage = codex.read_usage(config.codex_path)
+        five = next((r for r in usage.rows if r["window"] == "five_hour"), None)
+        week = next((r for r in usage.rows if r["window"] == "weekly"), None)
+        state = "not signed in" if not usage.signed_in else "ok" if usage.rows else "unknown"
+        pct = lambda r: f"{r['pct']}%" if r else "-"           # noqa: E731
+        resets = f"{_reset_text(five['reset'] if five else None)} / {_reset_text(week['reset'] if week else None)}"
+        rows.append(f"{'codex':<10} {state:<14} {pct(five):>7} {pct(week):>7}  {resets:<22} (codex tasks)")
+        if usage.error:
+            rows.append(f"           ! {usage.error}")
+    if chosen:
+        rows.append(f"routing: {chosen[0].name} ({chosen[1]}); floor {config.quota_floor}%; model {config.model}")
+    else:
+        rows.append("routing: no account can take work right now")
+    _emit("\n".join(rows) + "\n")
+    return EXIT_OK
+
+
 # ---- config --------------------------------------------------------------------------------------------------------
 
 def _repo_or_none() -> RepoInfo | None:
@@ -331,6 +551,35 @@ def _repo_or_none() -> RepoInfo | None:
         return repo_info(os.getcwd())
     except (GitError, OSError):
         return None
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    from agw import app                                      # only the app needs the server modules
+
+    try:
+        if args.install:
+            _emit(f"added to the app menu: {app.install_launcher()}\n")
+        elif args.stop:
+            _emit("stopped\n" if app.stop(args.port) else "not running\n")
+        elif args.foreground:
+            app.serve(args.port)
+        else:
+            _refuse_in_codex_sandbox()
+            app.register_cwd()
+            app.start(args.port)
+            if args.no_open:
+                _emit(f"running on http://127.0.0.1:{args.port} (open it with `agw`)\n")
+            else:
+                app.open_window(args.port)
+                _emit(f"agw app opened (http://127.0.0.1:{args.port}); `agw ui --stop` stops the server\n")
+    except app.AppError as exc:
+        raise _fail(str(exc), EXIT_ENV) from exc
+    return EXIT_OK
+
+
+def cmd_tiers(_args: argparse.Namespace) -> int:
+    _emit(render_tiers(_config(_repo_or_none())))
+    return EXIT_OK
 
 
 def cmd_config(_args: argparse.Namespace) -> int:
@@ -418,6 +667,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         add("FAIL", "agy", agy_detail)
 
+    if _in_codex_sandbox():
+        add("FAIL", "sandbox", _SANDBOXED)
+
+    codex_path = config.codex_path if config is not None else ["codex"]
+    codex_ok, codex_detail = codex.check_available(codex_path)
+    wants_codex = config is not None and config.engine == "codex"
+    if codex_ok:
+        add("ok", "codex", codex_detail)
+    elif wants_codex:                       # Codex is optional: say nothing when it is neither there nor wanted
+        add("FAIL", "codex", codex_detail)
+
     if config is not None:
         files = [str(p) for p in (user_config_path(),
                                   (os.path.join(repo.main_root, PROJECT_CONFIG_NAME) if repo else None))
@@ -455,6 +715,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             else:
                 add("FAIL", "live", f"{kind}: {live_detail}")
 
+    if args.live and config is not None and codex_ok:
+        kind, live_detail = codex.live_check(config.codex_path, config.codex_model)
+        add("ok" if kind == "ok" else ("FAIL" if wants_codex else "warn"), "codex live",
+            live_detail if kind == "ok" else f"{kind}: {live_detail}")
+
+    if config is not None and config.accounts:
+        if len(config.accounts) < 2:
+            add("warn", "accounts", "only one account configured; routing needs two")
+        present = [Account(n, h) for n, h in config.accounts.items() if not h or os.path.isdir(h)]
+        for name, home in config.accounts.items():
+            if home and not os.path.isdir(home):
+                add("warn", f"account {name}", f"{home} does not exist yet; run: agw accounts login {name}")
+        if args.live and present:
+            statuses = {st.account.name: st for st in
+                        Router(present, config.agy_path, ttl=config.usage_ttl_seconds).statuses(config.model)}
+            for acct in present:
+                usage = statuses[acct.name].usage
+                good = usage.signed_in and bool(usage.rows)
+                add("ok" if good else "warn", f"account {acct.name}",
+                    "signed in" if good else (usage.error or "not signed in") + f"; run: agw accounts login {acct.name}")
     _emit("\n".join(lines) + "\n")
     return EXIT_ENV if failed else EXIT_OK
 
@@ -478,6 +758,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("tasks", nargs="?", default="-", metavar="TASKS", help="tasks JSON file, or - for stdin (default)")
     p.add_argument("--model", help="model for tasks that do not set one (overrides the config)")
     p.add_argument("--parallel", type=int, metavar="N", help="maximum parallel workers, 1-8 (overrides the config)")
+    p.add_argument("--engine", choices=("agy", "codex"), help="engine for tasks that do not set one (overrides the config)")
     p.add_argument("--progress", action="store_true", help="print one line per task start/finish to stderr")
     p.set_defaults(func=cmd_run)
 
@@ -504,9 +785,56 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with RUN or --all: also remove runs that look alive (warns on stderr)")
     p.set_defaults(func=cmd_clean)
 
+    p = sub.add_parser("ps", help="list running workers and what each is doing now",
+                       description="Show the workers of the running run(s) in this repository.")
+    p.add_argument("--all", action="store_true", help="when nothing is running, show the newest run instead")
+    p.add_argument("--line", action="store_true", help="one compact line for a status bar (empty when idle)")
+    p.set_defaults(func=cmd_ps)
+
+    p = sub.add_parser("watch", help="follow what workers are doing, live (plain text)")
+    p.add_argument("run", nargs="?", help="run id, or 'last' (default)")
+    p.add_argument("task", nargs="?", help="only this task")
+    p.add_argument("--once", action="store_true", help="print what happened so far and exit")
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser("dash", help="full-screen dashboard: pick a worker, watch it, redirect or stop it")
+    p.add_argument("run", nargs="?", help="run id, or 'last' (default)")
+    p.add_argument("task", nargs="?", help="task to select first")
+    p.set_defaults(func=cmd_dash)
+
+    p = sub.add_parser("say", help="redirect a running worker: it is interrupted and resumes with your message")
+    p.add_argument("run", help="run id, or 'last'")
+    p.add_argument("task", help="task id")
+    p.add_argument("message", nargs="+", help="what the worker should do differently")
+    p.set_defaults(func=cmd_say)
+
+    p = sub.add_parser("stop", help="stop one running worker (the rest of the run continues)")
+    p.add_argument("run", help="run id, or 'last'")
+    p.add_argument("task", help="task id")
+    p.set_defaults(func=cmd_stop)
+
+    p = sub.add_parser("accounts", help="show or manage the Google logins workers are routed across",
+                       description="With no action: quota of every account and which one gets the next task. "
+                                   "`login NAME` signs an account in (interactive). `reset [NAME]` clears exhausted marks.")
+    p.add_argument("action", nargs="?", default="status", choices=("status", "login", "reset"))
+    p.add_argument("name", nargs="?", help="account name (login, reset)")
+    p.add_argument("--fresh", action="store_true", help="ignore the cached usage (up to usage_ttl_seconds old) and re-read")
+    p.set_defaults(func=cmd_accounts)
+
     p = sub.add_parser("doctor", help="check the environment")
     p.add_argument("--live", action="store_true", help="also make one real, tiny agy call")
     p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("ui", help="open the app (also what plain `agw` does)")
+    p.add_argument("--port", type=int, default=7777)
+    p.add_argument("--no-open", action="store_true", help="start the server without opening a window")
+    p.add_argument("--foreground", action="store_true", help="run the server in this terminal")
+    p.add_argument("--stop", action="store_true", help="stop the background server")
+    p.add_argument("--install", action="store_true", help="add agw to the desktop app menu (Linux)")
+    p.set_defaults(func=cmd_ui)
+
+    p = sub.add_parser("tiers", help="print which model and effort each task tier runs on")
+    p.set_defaults(func=cmd_tiers)
 
     p = sub.add_parser("config", help="print the effective configuration")
     p.set_defaults(func=cmd_config)
@@ -516,6 +844,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run agw. Returns the process exit code (it never calls sys.exit itself)."""
     parser = build_parser()
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv and sys.stdin.isatty() and sys.stdout.isatty():
+        argv = ["ui"]                                        # a person typing `agw` wants the app
     try:
         args = parser.parse_args(argv)
     except SystemExit as exc:

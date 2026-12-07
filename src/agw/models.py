@@ -14,6 +14,9 @@ EXIT_INTERRUPTED = 130
 
 # ---- enums (as tuples of allowed strings) -----------------------------------------------------
 MODES = ("read", "edit")
+TIERS = ("light", "standard", "heavy", "max")          # how hard a task is; agw.routing maps it to a model
+EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
+ENGINES = ("agy", "codex")             # who runs a task: Antigravity (Gemini) or the Codex CLI
 TASK_STATUSES = ("ok", "failed", "error", "timeout", "skipped")
 REPORT_STATUSES = ("done", "partial", "blocked")      # Report.status may also be "missing"
 OUTCOME_KINDS = ("ok", "timeout", "interrupted", "quota", "auth", "model", "error")
@@ -35,12 +38,13 @@ OVERLAP = "OVERLAP"
 DENY_RULE_DROPPED = "DENY_RULE_DROPPED"
 BRANCH_SWITCHED = "BRANCH_SWITCHED"
 NO_ACCEPT = "NO_ACCEPT"
+STEERED = "STEERED"
 
 WARN_FLAGS = frozenset({
     OUT_OF_SCOPE_WRITE, SUSPICIOUS_COMMAND, READ_MODE_CHANGES, SCOPE_VIOLATION, BLOCKED_ACTIONS,
     NO_REPORT, REPORT_MISMATCH, MAIN_TREE_CHANGED, OVERLAP, BRANCH_SWITCHED,
 })
-INFO_FLAGS = frozenset({NO_CHANGES, LARGE_DIFF, DELETED_FILES, DIRTY_BASE, DENY_RULE_DROPPED, NO_ACCEPT})
+INFO_FLAGS = frozenset({NO_CHANGES, LARGE_DIFF, DELETED_FILES, DIRTY_BASE, DENY_RULE_DROPPED, NO_ACCEPT, STEERED})
 
 # Build/test caches that are never part of a worker's deliverable: not committed, not in patches, not "changes".
 CACHE_EXCLUDES = ["__pycache__/", "*.pyc", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/"]
@@ -54,6 +58,7 @@ READ_FINDINGS_WORDS = 400
 EDIT_NOTES_WORDS = 120
 TRANSIENT_RETRY_DELAY_SECONDS = 20
 MAX_TRANSIENT_RETRIES = 1
+MAX_STEERS = 5                  # user redirects (agw say) honoured per task
 KILL_GRACE_SECONDS = 60
 TERM_WAIT_SECONDS = 10
 MAX_RUNS_LISTED = 20
@@ -92,7 +97,7 @@ class Flag:
 
 @dataclass
 class Config:
-    model: str = "gemini-3.8-flash-high"
+    model: str = "gemini-4-hydrogen-high"
     max_parallel: int = 3
     timeout_seconds: int = 1200
     sandbox: bool = False
@@ -103,6 +108,15 @@ class Config:
     deny_write: list[str] = field(default_factory=lambda: ["~/.ssh", "~/.gnupg", "~/.aws"])
     agy_path: list[str] = field(default_factory=lambda: ["agy"])
     worktree_dir: str = ""
+    accounts: dict[str, str] = field(default_factory=dict)   # name -> isolated HOME ("" = the normal login); see accounts.py
+    quota_floor: int = 5                     # an account with less than this % left (5h or weekly) is skipped
+    usage_ttl_seconds: int = 60              # how long a `agy usage` reading is reused
+    engine: str = "agy"                      # default engine for tasks that name none
+    codex_path: list[str] = field(default_factory=lambda: ["codex"])
+    codex_model: str = ""                    # "" = whatever ~/.codex/config.toml says
+    codex_effort: str = ""                   # "" likewise
+    codex_network: bool = False              # let codex edit workers use the network inside their sandbox
+    tiers: dict[str, dict[str, str]] = field(default_factory=dict)   # overrides of agw.routing.DEFAULT_TIERS
     sources: dict[str, str] = field(default_factory=dict)   # key -> "default" | "<file path>" | "env" | "cli"
 
 
@@ -122,6 +136,9 @@ class Task:
     model: str | None = None
     timeout_seconds: int | None = None
     attempt: int = 1
+    engine: str | None = None                # None = config.engine
+    tier: str | None = None                  # None = the configured default model and effort
+    effort: str | None = None
 
 
 @dataclass
@@ -209,6 +226,10 @@ class TaskResult:
     usage: dict[str, int] = field(default_factory=dict)
     task_dir: str = ""
     worker_ran: bool = False                 # True if agy was started for this task
+    account: str = ""                        # which Google login ran it ("" when only one is configured)
+    engine: str = "agy"
+    effort: str = ""
+    tier: str = ""
 
 
 @dataclass
@@ -226,6 +247,8 @@ class RunResult:
     pid: int = 0
     pid_start: str = ""                      # process start-time token, guards against pid reuse
     retry_limit: int = 2
+    origin: dict[str, str] = field(default_factory=dict)         # planner and session that started the run
+    routes: dict[str, dict] = field(default_factory=dict)        # task id -> engine, model, effort, tier
 
 
 def to_jsonable(obj: Any) -> Any:

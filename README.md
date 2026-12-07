@@ -6,7 +6,7 @@ It runs only on demand: type `/ag-workers:delegate <task>`. Nothing else is load
 
 ## Account safety
 
-ag-workers only drives the official `agy` CLI. Never use OAuth proxies or token-reuse tools with your Google account: Google treats that as a Terms of Service violation and bans accounts for it.
+ag-workers only drives the official `agy` and `codex` CLIs. Never use OAuth proxies or token-reuse tools with your Google account: Google treats that as a Terms of Service violation and bans accounts for it.
 
 `agw` only invokes the `agy` binary that you installed and logged into. It never reads, copies or proxies agy's credentials or OAuth tokens, and it never calls Google APIs itself.
 
@@ -24,7 +24,7 @@ What the tool does for you:
 
 What does NOT protect you:
 
-- Workers run with `--dangerously-skip-permissions`. They can run any shell command as your user. A command like `echo x > ~/somefile` succeeds (verified); only heuristics or the main-tree snapshot may catch it.
+- agy workers run with `--dangerously-skip-permissions` (Codex workers are sandboxed, see below). They can run any shell command as your user. A command like `echo x > ~/somefile` succeeds (verified); only heuristics or the main-tree snapshot may catch it.
 - A git worktree is not a security boundary.
 - `agy --sandbox` does not confine writes under `--dangerously-skip-permissions` (verified), so it is off by default (`sandbox = false`). It only adds failed first attempts.
 - The deny-rule guardrail covers file tools only. Shell commands can write anywhere your user can.
@@ -170,7 +170,10 @@ Task fields:
 | `constraints` | list of strings | must / must-not rules |
 | `accept` | list of strings | shell commands that must exit 0, run in the worktree. Absent: edit tasks use the config `accept`, read tasks use none. `[]` means none. |
 | `report` | string | what `findings` must cover |
-| `model` | string | overrides `--model` and the config model |
+| `engine` | `"agy"` or `"codex"` | default: config `engine` |
+| `tier` | `"light"`, `"standard"`, `"heavy"`, `"max"` | how hard the task is; picks the model and effort (`agw tiers`) |
+| `effort` | `low` to `ultra` | overrides the tier's effort; agy stops at `xhigh` |
+| `model` | string | overrides `--model`, the tier and the config model |
 | `timeout_seconds` | integer | 60-7200 |
 | `attempt` | integer | default 1; must be at most `1 + retry_limit` |
 
@@ -208,6 +211,81 @@ AGW_TASKS
 
 Tasks in one run execute in parallel, so they must be independent. Put dependent work in a later run.
 
+## Watching and steering workers
+
+Workers are visible while they run, and you can change course without waiting for the summary.
+
+| command | what it does |
+|---|---|
+| `agw ps [--all]` | one row per worker: state, idle time, what it is doing now. `--line` prints one compact line for a status bar (empty when idle) |
+| `agw watch [RUN [TASK]] [--once]` | follow the live feed in plain text (tool calls, command results, what the worker says). Follows until every watched task finishes |
+| `agw dash [RUN [TASK]]` | full-screen curses view: tasks on the left, the selected worker's feed on the right. `s` redirect, `x` stop, PgUp/PgDn scroll, `q` quit |
+| `agw say RUN TASK MESSAGE...` | redirect a running worker (see below) |
+| `agw stop RUN TASK` | stop one worker; the rest of the run continues |
+
+How a redirect works (verified against agy 1.5.24): a message sent to a worker that is mid-turn is queued by agy and only applied after the turn ends, so agw does not rely on that. `agw say` writes to the task's `inbox.ndjson`; the runner sees it within about 0.2 s, stops the worker's process group (a command it was running is killed), keeps the interrupted segment as `events.sN.ndjson`, and starts agy again with `--conversation <id>` and your message, so the worker keeps everything it had learned. At most 5 redirects per task. The task result carries the info flag `STEERED`: the diff may no longer match the original brief, so read it.
+
+The app (below) shows the same things in a window. Inside Claude Code: `/ag-workers:watch` prints the current state; `! agw watch last` streams the feed into the session; the delegate skill tells you the commands as soon as a run starts and can follow a run with the Monitor tool.
+
+## Two or more Google accounts
+
+Workers can be routed across several Antigravity logins, so when one account's quota runs out the task moves to another.
+
+```toml
+# ~/.config/agw/config.toml
+quota_floor = 5            # skip an account with less than this % left (5h or weekly window)
+usage_ttl_seconds = 60
+
+[accounts.main]            # your normal login, no isolation
+[accounts.b]
+home = "~/.agy-accounts/b" # an isolated login, created by `agw accounts login b`
+```
+
+- `agw accounts` shows every account's five-hour and weekly remaining, when they reset, and which one gets the next task. `agw accounts login NAME` signs an isolated account in (interactive: agy prints a URL, you sign in in a browser). `agw accounts reset [NAME]` clears "exhausted" marks.
+- **Routing rule** (per task, per model family): read `agy usage` for each account, ignore accounts that are signed out, marked exhausted or below the floor, take the one with the most headroom (the lower of the five-hour and weekly numbers). Accounts within 10 points of the best are tied, and the tie goes to the sooner weekly reset so quota is used before it is lost. If every account is below the floor the fullest one is still used.
+- **Failover:** if a worker hits a quota error, that account is remembered as exhausted until its window resets (kept in `~/.cache/agw/accounts.json`), and the task restarts on the next best account from its original brief plus any redirects. A conversation belongs to one account, so it cannot be resumed on another. The summary shows `via <account>`; the task directory keeps `account.log` and the abandoned `events.qN.ndjson`.
+- **Isolation:** `bin/agw-isolate` runs agy with its own `HOME`, its own D-Bus session and its own private keyring under the account's folder (agy keeps its login in the desktop keyring, not in `HOME`, so a different `HOME` alone does not separate accounts; this was verified). Your main login is invisible there and a login there never touches it. git, docker and caches still use your real ones. Needs `dbus-run-session`, `gnome-keyring-daemon` and bash.
+- **What agw never does:** it only launches the official `agy`, never reads or copies a credential or token, and never talks to a Google API. You sign each account in yourself. Whether Google's terms allow rotating between accounts to extend usage is your call to make; agw does not hide anything from Google.
+
+## The app
+
+Type `agw` in a terminal (or `agw ui`) and the app opens in its own window: a local server on `http://127.0.0.1:7777` plus a Chromium `--app` window (your default browser if there is none). `agw ui --install` adds it to the Linux app menu.
+
+- **Sessions:** one section per Claude Code session, Codex session, terminal or app, with Gemini and Codex agents side by side.
+- **Agent:** live activity, result, diff, brief and logs; redirect, stop, apply (never commits) and clean up.
+- **Usage:** five-hour and weekly quota for every Google account and Codex, and tokens by model.
+- **New agent:** project, engine, difficulty, read or edit, and a goal.
+
+Projects appear once they have had a run with this version, or when you open `agw` inside them or add them in the app. `agw clean` removes a run's files and branches; a bounded copy (activity, report, diff) stays visible as history in `~/.local/state/agw`.
+
+`agw ui --stop` stops the server, `--no-open` only starts it, `--port` changes the port, `--foreground` runs it in the terminal.
+
+**Security.** The app can start agents and change your working tree, so: it listens on 127.0.0.1 only and checks the `Host` and `Origin` headers; every API call needs a secret token kept in a 0600 file; the window URL carries a single-use ticket, not the token; the page loads nothing from the internet and renders agent output as text only. The page cannot pass shell commands: a project's own `setup` and `accept` still run, as on the command line. Anyone who can run programs as your user already has that token.
+
+## Codex workers
+
+A task can run on the official Codex CLI (`codex exec`) instead of agy: `"engine": "codex"`, `agw run --engine codex`, or `engine = "codex"` in the config. Verified against codex-cli 0.174.0; sign in with `codex login` first. Worktrees, scope checks, acceptance commands, `ps`/`watch`/`dash`/`say`/`stop`, `show` and `apply` work the same.
+
+- **Sandbox.** Unlike agy workers, Codex workers run inside Codex's OS sandbox: read tasks read-only, edit tasks may write their worktree and a private `TMPDIR`, with no network unless `codex_network = true`. agw never passes a `--dangerously-*` flag to Codex. `setup` and `accept` commands still run unsandboxed.
+- **Quota.** `agw accounts` shows the ChatGPT plan's windows (read through `codex app-server`). There is one Codex login, so no failover; a quota or login error stops further Codex tasks and leaves Gemini tasks running. Engines are never swapped automatically.
+- **Redirect** stops the process and resumes the same thread with your message.
+- `agw doctor --live` makes one small real call to each engine.
+
+### Tiers
+
+| tier | agy | codex (model / effort) |
+|---|---|---|
+| `light` | `gemini-4-hydrogen-low` | `gpt-6-luna` / low |
+| `standard` | `gemini-4-hydrogen-medium` | `gpt-6.2-sol` / medium |
+| `heavy` | `gemini-4-hydrogen-high` | `gpt-6.2-sol` / high |
+| `max` | `gemini-4-hydrogen-xhigh` | `gpt-6.2-astra` / high |
+
+Override single entries with `[tiers.agy]` / `[tiers.codex]` (`"model"`, or for Codex `"model@effort"`). Model order of precedence: task `model`, `--model` (default engine only), tier, configured default.
+
+### Running agw from inside Codex
+
+agw needs the network, so from a Codex session it has to run outside Codex's sandbox (Codex asks you to approve). Inside the sandbox `agw run` and `agw accounts` exit 3 and say so.
+
 ## Configuration
 
 Config is merged in this order, and later wins (lists are replaced, not merged):
@@ -215,13 +293,13 @@ Config is merged in this order, and later wins (lists are replaced, not merged):
 1. built-in defaults
 2. the user file: `$AGW_CONFIG` if set; otherwise on Windows `%APPDATA%\agw\config.toml`; otherwise `$XDG_CONFIG_HOME/agw/config.toml`; otherwise `~/.config/agw/config.toml`
 3. the project file `<repo root>/.agw.toml`
-4. CLI overrides (`--model`, `--parallel`)
+4. CLI overrides (`--parallel`, `--engine`; `--model` applies to tasks of the default engine)
 
 A missing file is fine. The environment variable `AGW_AGY`, if set, replaces `agy_path`. Unknown keys or wrong types are errors (exit 2). Run `agw config` to see the effective values and where each came from.
 
 | key | type | default | rules |
 |---|---|---|---|
-| `model` | string | `"gemini-3.8-flash-high"` | non-empty |
+| `model` | string | `"gemini-4-hydrogen-high"` | non-empty |
 | `max_parallel` | int | `3` | 1-8 |
 | `timeout_seconds` | int | `1200` | 60-7200; per worker (`--print-timeout`) |
 | `sandbox` | bool | `false` | passes `--sandbox` when true; see the safety model |
@@ -230,6 +308,15 @@ A missing file is fine. The environment variable `AGW_AGY`, if set, replaces `ag
 | `accept_timeout_seconds` | int | `600` | 10-7200; per acceptance command |
 | `setup` | list of strings | `[]` | shell commands run in each new worktree before the worker starts |
 | `deny_write` | list of strings | `["~/.ssh", "~/.gnupg", "~/.aws"]` | extra paths that file tools may not write (`~` expanded; relative paths resolve against the directory of the config file that set them); added to the built-in deny of the main root and your other checkouts |
+| `accounts` | tables | `{}` | `[accounts.NAME]` with optional `home`; at least two enable routing |
+| `quota_floor` | int | `5` | 0-50 |
+| `usage_ttl_seconds` | int | `60` | 0-3600 |
+| `engine` | string | `"agy"` | `agy` or `codex` |
+| `codex_path` | string or list of strings | `"codex"` | executable, or argv prefix |
+| `codex_model` | string | `""` | `""` means Codex's own configured model |
+| `codex_effort` | string | `""` | empty, or `low` to `ultra` |
+| `codex_network` | bool | `false` | network inside the Codex edit sandbox |
+| `tiers` | tables | `{}` | `[tiers.agy]` / `[tiers.codex]` overrides |
 | `agy_path` | string or list of strings | `"agy"` | executable, or argv prefix |
 | `worktree_dir` | string | `""` | `""` means `<system temp dir>/agw-<user>`; `~` expanded; a relative path resolves against the directory of the config file that set it. Created with mode 0700 and checked (see the safety model) |
 
@@ -238,7 +325,7 @@ Setup and acceptance commands run through the shell in the worktree and get the 
 User config, `~/.config/agw/config.toml`:
 
 ```toml
-model = "gemini-3.8-flash-high"
+model = "gemini-4-hydrogen-high"
 max_parallel = 3
 timeout_seconds = 1200
 retry_limit = 2
@@ -284,7 +371,7 @@ python3 -m venv .venv && .venv/bin/python -m pip install 'pytest>=8'
 
 The suite uses a fake `agy` (`tests/fake_agy/fake_agy.py`) that replays recorded fixtures, so no real `agy`, network or account is needed, and it never touches your real config.
 
-An opt-in end-to-end test uses the real `agy` on a throwaway repository (it uses your quota; `AGW_LIVE_MODEL` selects the model, default `gemini-3.8-flash-low`):
+An opt-in end-to-end test uses the real `agy` on a throwaway repository (it uses your quota; `AGW_LIVE_MODEL` selects the model, default `gemini-4-hydrogen-low`):
 
 ```bash
 AGW_LIVE=1 .venv/bin/python -m pytest -q -m live tests/test_live_e2e.py
