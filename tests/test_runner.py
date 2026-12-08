@@ -131,7 +131,7 @@ def test_read_ok_uses_report_findings_and_leaves_no_branch(agw_env: AgwEnv) -> N
     assert t.status == "ok" and t.diff is None and t.branch == ""
     assert t.report.findings == "app.py defines add()"
     assert list_branches(repo) == []
-    assert t.accept == [] and t.worker_ran and t.model == "gemini-3.8-flash-high"
+    assert t.accept == [] and t.worker_ran and t.model == "gemini-4-hydrogen-high"
     assert t.usage["input_tokens"] == 1000
     assert worktree_dirs(agw_env) == []
     assert result.tasks[0].max_attempts == 3 and result.retry_limit == 2

@@ -5,16 +5,20 @@ import getpass
 import json
 import os
 import pathlib
+import re
 import stat
 import tempfile
 import tomllib
 from typing import Any, Callable
 
-from agw.models import Config
+from agw.models import EFFORTS, ENGINES, TIERS, Config
 
 CONFIG_KEYS: tuple[str, ...] = (
     "model", "max_parallel", "timeout_seconds", "sandbox", "retry_limit", "accept",
     "accept_timeout_seconds", "setup", "deny_write", "agy_path", "worktree_dir",
+    "accounts", "quota_floor", "usage_ttl_seconds",
+    "engine", "codex_path", "codex_model", "codex_effort", "codex_network",
+    "tiers",
 )
 
 PROJECT_CONFIG_NAME = ".agw.toml"
@@ -140,6 +144,56 @@ def _agy_path(value: object) -> str | None:
     return "must be a string or a list of strings"
 
 
+_ACCOUNT_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
+
+
+def _accounts(value: object) -> str | None:
+    """[accounts.NAME] tables, each with an optional `home` string; an empty or missing home is the normal login."""
+    if not isinstance(value, dict):
+        return "must be a table of [accounts.NAME] sections"
+    for name, body in value.items():
+        if not _ACCOUNT_NAME_RE.fullmatch(str(name)):
+            return f"account name {name!r} must match [a-z0-9][a-z0-9_-]*"
+        if not isinstance(body, dict) or set(body) - {"home"}:
+            return f"account {name!r}: only a `home` key is allowed"
+        if "home" in body and not isinstance(body["home"], str):
+            return f"account {name!r}: home must be a string"
+    homes = [b.get("home", "") for b in value.values()]
+    if sum(1 for h in homes if not h) > 1:
+        return "only one account may omit `home` (the normal login)"
+    return None
+
+
+def _engine(value: object) -> str | None:
+    return None if value in ENGINES else f"must be one of: {', '.join(ENGINES)}"
+
+
+def _effort(value: object) -> str | None:
+    if value == "" or value in EFFORTS:
+        return None
+    return f"must be empty or one of: {', '.join(EFFORTS)}"
+
+
+def _tiers(value: object) -> str | None:
+    """[tiers.agy] / [tiers.codex] tables mapping a tier to "model" (codex: "model@effort")."""
+    if not isinstance(value, dict):
+        return "must be a table of [tiers.<engine>] sections"
+    for engine, body in value.items():
+        if engine not in ENGINES or not isinstance(body, dict):
+            return f"only [tiers.agy] and [tiers.codex] tables are allowed, not {engine!r}"
+        for tier, spec in body.items():
+            if tier not in TIERS:
+                return f"{engine}: unknown tier {tier!r} (use {', '.join(TIERS)})"
+            if not isinstance(spec, str) or not spec.partition("@")[0]:
+                return f"{engine}.{tier}: must be a model name"
+            _, at, effort = spec.partition("@")
+            if at and engine == "agy":
+                return f"agy.{tier}: agy has no @effort; the effort is the end of the model name"
+            if at and effort not in EFFORTS:
+                return f"{engine}.{tier}: unknown effort {effort!r}"
+    return None
+
+
 _VALIDATORS: dict[str, Callable[[object], str | None]] = {
     "model": _nonempty_string,
     "max_parallel": _int_range(1, 8),
@@ -152,6 +206,15 @@ _VALIDATORS: dict[str, Callable[[object], str | None]] = {
     "deny_write": _string_list,
     "agy_path": _agy_path,
     "worktree_dir": _string,
+    "accounts": _accounts,
+    "quota_floor": _int_range(0, 50),
+    "usage_ttl_seconds": _int_range(0, 3600),
+    "engine": _engine,
+    "codex_path": _agy_path,
+    "codex_model": _string,
+    "codex_effort": _effort,
+    "codex_network": _boolean,
+    "tiers": _tiers,
 }
 assert tuple(_VALIDATORS) == CONFIG_KEYS
 
@@ -203,6 +266,10 @@ def load_config(main_root: str | None, overrides: dict[str, object] | None = Non
                 value = _anchor(value, base)
             elif key == "deny_write":
                 value = [_anchor(v, base) for v in value]
+            elif key == "accounts":
+                value = {n: (_anchor(b["home"], base) if b.get("home") else "") for n, b in value.items()}
+            elif key == "tiers":           # a later file overrides single tiers, not the whole table
+                value = {e: {**values[key].get(e, {}), **value.get(e, {})} for e in {*values[key], *value}}
             values[key] = value
             sources[key] = label
 
@@ -224,11 +291,13 @@ def load_config(main_root: str | None, overrides: dict[str, object] | None = Non
         apply("cli", {k: v for k, v in overrides.items() if v is not None}, os.getcwd())
 
     values["agy_path"] = _normalize_agy_path(values["agy_path"])
+    values["codex_path"] = _normalize_agy_path(values["codex_path"])
     worktree_dir = values["worktree_dir"]
     values["worktree_dir"] = _real_parent(os.path.expanduser(worktree_dir)) if worktree_dir else default_worktree_dir()
     values["deny_write"] = [os.path.realpath(os.path.expanduser(p)) for p in values["deny_write"]]
     values["accept"] = list(values["accept"])
     values["setup"] = list(values["setup"])
+    values["accounts"] = dict(values["accounts"])
     return Config(**values, sources=sources)
 
 

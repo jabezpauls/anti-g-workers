@@ -13,6 +13,7 @@ import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 FAKE_AGY = REPO_ROOT / "tests" / "fake_agy" / "fake_agy.py"
+FAKE_CODEX = REPO_ROOT / "tests" / "fake_codex" / "fake_codex.py"
 FIXTURES = REPO_ROOT / "tests" / "fixtures"
 
 
@@ -74,6 +75,7 @@ class AgwEnv:
         """Write the user config file (AGW_CONFIG) pointing agw at the fake agy; overrides win."""
         base: dict[str, object] = {
             "agy_path": [sys.executable, str(FAKE_AGY)],
+            "codex_path": [sys.executable, str(FAKE_CODEX)],     # never the real, signed-in Codex
             "worktree_dir": str(self.worktree_dir),
             "deny_write": [],
         }
@@ -113,10 +115,16 @@ def agw_env(tmp_path: pathlib.Path, git_repo: pathlib.Path, monkeypatch: pytest.
         log_path=root / "fake-agy.log.jsonl", scenarios_path=root / "scenarios.json",
         state_dir=pathlib.Path(real(state_dir)),
     )
+    monkeypatch.delenv("CODEX_SANDBOX_NETWORK_DISABLED", raising=False)
+    monkeypatch.setenv("AGW_STATE_DIR", str(root / "state"))
+    for name in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "AGW_ORIGIN"):
+        monkeypatch.delenv(name, raising=False)
     env.write_config()
     env.set_scenarios()
     monkeypatch.setenv("AGW_CONFIG", str(env.config_path))
     monkeypatch.setenv("FAKE_AGY_LOG", str(env.log_path))
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(root / "fake-codex.log.jsonl"))
+    monkeypatch.setenv("FAKE_CODEX_SCENARIO", str(root / "codex-scenario.json"))
     monkeypatch.setenv("FAKE_AGY_SCENARIOS", str(env.scenarios_path))
     monkeypatch.setenv("FAKE_AGY_OUTSIDE", str(env.outside))
     monkeypatch.setenv("FAKE_AGY_STATE", str(env.state_dir))

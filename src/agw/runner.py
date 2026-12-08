@@ -20,15 +20,18 @@ import typing
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from agw import codex, dashboard, registry, routing
+from agw.accounts import Account, Router
 from agw.agy import build_argv, build_settings, parse_stream, run_agy
 from agw.brief import effective_accept, render_brief
 from agw.config import worktree_dir_problem
+from agw.live import STEER_MARKER, Inbox
 from agw.gitops import (GitError, RepoInfo, add_worktree, checkout_paths, commit_all, delete_branch, diff_snapshots,
                         diffstat, dirty_paths, git, list_branches, prune_worktrees, remove_worktree, resolve_base,
                         snapshot_tree, worktree_changes, write_patch)
 from agw.models import (BRANCH_SWITCHED, AgyOutcome, DENY_RULE_DROPPED, DIRTY_BASE, EXIT_ENV, EXIT_INTERRUPTED, EXIT_OK, EXIT_TASKS_FAILED,
-                        EXIT_USAGE, KILL_GRACE_SECONDS, MAIN_TREE_CHANGED, MAX_RUNS_LISTED, MAX_TRANSIENT_RETRIES,
-                        REPORT_SCHEMA, SNAPSHOT_BASE_LABEL, STALE_RUN_HOURS_WINDOWS, TRANSIENT_RETRY_DELAY_SECONDS,
+                        EXIT_USAGE, KILL_GRACE_SECONDS, MAIN_TREE_CHANGED, MAX_RUNS_LISTED, MAX_STEERS, MAX_TRANSIENT_RETRIES,
+                        REPORT_SCHEMA, SNAPSHOT_BASE_LABEL, STALE_RUN_HOURS_WINDOWS, STEERED, TRANSIENT_RETRY_DELAY_SECONDS,
                         AcceptResult, Config, DiffStat, Flag, RunResult, Task, TaskResult, TaskSet,
                         to_jsonable)
 from agw.summary import fmt_duration, render_summary
@@ -67,7 +70,6 @@ class RunContext:
     repo: RepoInfo
     config: Config
     taskset: TaskSet
-    model: str                       # cli --model override or config.model
     base_sha: str
     worktree_root: str               # <worktree_dir>/<repo_slug>/<run_id> (realpath)
     deny_base: list[str]
@@ -75,10 +77,11 @@ class RunContext:
     brain_dir: str
     schema_path: str
     cancel: threading.Event
-    stop_new: threading.Event
-    stop_reason: list[str]           # stop_reason[0] is set together with stop_new
+    stopped: dict[str, str]          # engine -> why no further task of that engine may start (quota, auth)
     retry_delay: float
     progress: typing.TextIO | None
+    router: Router | None = None     # set when more than one account is configured
+    model_override: str | None = None    # `--model`: applies to tasks of the default engine
     lock: threading.Lock = dataclasses.field(default_factory=threading.Lock)
 
 
@@ -362,7 +365,14 @@ def _remove_run(repo: RepoInfo, config: Config, run_id: str) -> int:
         if name == run_id:
             _remove_worktree_root(repo, root)
     prune_worktrees(repo)
-    return _delete_run_branches(repo, run_id, rmtree_dir=runs_root(repo) / run_id)
+    run_dir = runs_root(repo) / run_id
+    if (run_dir / "tasks.json").is_file():                       # keep it visible in the app's history
+        try:
+            key = registry.register_repo(repo.main_root)
+            registry.save_history(key, run_id, dashboard.archive_record(run_dir))
+        except Exception:  # noqa: BLE001 - history must never block a clean
+            pass
+    return _delete_run_branches(repo, run_id, rmtree_dir=run_dir)
 
 
 def _delete_run_branches(repo: RepoInfo, run_id: str, rmtree_dir: pathlib.Path | None = None) -> int:
@@ -438,12 +448,10 @@ def _say(ctx: RunContext, text: str) -> None:
                 pass
 
 
-def _not_started_reason(ctx: RunContext) -> str:
+def _not_started_reason(ctx: RunContext, engine: str) -> str:
     if ctx.cancel.is_set():
         return "interrupted"
-    if ctx.stop_new.is_set():
-        return ctx.stop_reason[0] if ctx.stop_reason else "stopped"
-    return ""
+    return ctx.stopped.get(engine, "")
 
 
 def _drop_untouched_branch(ctx: RunContext, branch: str) -> None:
@@ -546,12 +554,14 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     edit = task.mode == "edit"
     task_dir = pathlib.Path(res.task_dir)
     timeout = task.timeout_seconds or cfg.timeout_seconds
+    engine = res.engine
+    is_codex = engine == "codex"
 
     def not_started(reason: str) -> tuple[str, str]:
         return decide_status(mode=task.mode, not_started_reason=reason, setup_failure="", outcome=None,
                              timeout_seconds=timeout, report=res.report, changes=[], accept=[])
 
-    reason = _not_started_reason(ctx)
+    reason = _not_started_reason(ctx, engine)
     if reason:
         return not_started(reason)
 
@@ -563,7 +573,8 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
         return "error", f"cannot create the worktree directory: {exc.strerror or exc} ({exc.filename})"
     scratch.worktree_added = True
     wt = os.path.realpath(wt)
-    _say(ctx, f"[agw] {task.id} started")
+    chosen = routing.Route(res.engine, res.model, res.effort, res.tier)
+    _say(ctx, f"[agw] {task.id} started" + (f" ({chosen.label()})" if res.engine == "codex" or res.tier else ""))
 
     env = _child_env()
     env.update({"AGW_MAIN_ROOT": ctx.repo.main_root, "AGW_WORKTREE": wt, "AGW_RUN_ID": ctx.run_id,
@@ -572,7 +583,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     setup_failure, interrupted = _run_setup(ctx, task, wt, env, task_dir)
     if interrupted:
         return "error", "interrupted: setup was stopped"
-    reason = _not_started_reason(ctx) if not setup_failure else ""
+    reason = _not_started_reason(ctx, engine) if not setup_failure else ""
     if reason:                       # cancelled, or another worker hit quota/auth, while this one was in setup
         return not_started(reason)
     if setup_failure:
@@ -584,18 +595,119 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     brief = render_brief(task, ctx.taskset.context, wt, accept)
     _write_text(task_dir / "brief.md", brief)
 
-    settings = build_settings(ctx.deny_base + ([wt] if not edit else []))
-    _write_text(task_dir / "agy-settings.json", settings)
-    argv = build_argv(cfg.agy_path, res.model, ctx.schema_path, settings, timeout, cfg.sandbox)
+    account: Account | None = None
+    tried: list[str] = []
+    settings = ""
+    if is_codex:
+        # Codex confines the worker with its own OS sandbox. Its temp files get a private TMPDIR, because /tmp
+        # (where the other workers' worktrees live) is not writable to it.
+        tmp_dir = wt + ".tmp"
+        os.makedirs(tmp_dir, mode=0o700, exist_ok=True)
+        env = {**env, "TMPDIR": tmp_dir}
+        schema_path = str(task_dir / "report.schema.codex.json")
+        _write_json(schema_path, codex.SCHEMA)
+    else:
+        settings = build_settings(ctx.deny_base + ([wt] if not edit else []))
+        _write_text(task_dir / "agy-settings.json", settings)
+        if ctx.router is not None:
+            picked = ctx.router.pick(res.model)
+            if picked is not None:
+                account, why = picked
+                tried.append(account.name)
+                res.account = account.name
+                _say(ctx, f"[agw] {task.id} account {account.name} ({why})")
+
+    began = time.time()
+
+    def note_meta() -> None:
+        _write_json(task_dir / "meta.json", {"started_at": began, "account": res.account})
+
+    note_meta()
+
+    def command(conversation: str = "") -> list[str]:
+        """The argv for one turn of this worker, resuming `conversation` when given."""
+        if is_codex:
+            return codex.build_argv(cfg.codex_path, schema_path=schema_path, edit=edit, model=res.model,
+                                    effort=res.effort, network=cfg.codex_network, resume=conversation)
+        prefix = account.agy_argv(cfg.agy_path) if account is not None else cfg.agy_path
+        line = build_argv(prefix, res.model, ctx.schema_path, settings, timeout, cfg.sandbox)
+        return line + (["--conversation", conversation] if conversation else [])
+
+    parse = codex.parse_stream if is_codex else parse_stream
+    # agy enforces its own --print-timeout and gets a grace period; codex has none, so ours is the limit.
+    hard_timeout = timeout if is_codex else timeout + KILL_GRACE_SECONDS
+    argv = command()
+    brief0 = brief                         # the original brief; a task that changes account restarts from it
+    notes: list[str] = []                  # steer notes so far, replayed after an account change
+    cur_conv = ""                          # conversation id of the CURRENT account (conversations are per account)
     events_path, stderr_path = str(task_dir / "events.ndjson"), str(task_dir / "agy.stderr.txt")
 
     retries = 0
+    steers: list[str] = []                # what the user told this worker mid-run (agw say)
+    inbox = Inbox(task_dir)
     earlier: list[AgyOutcome] = []        # failed attempts that were retried: their evidence still counts
     res.worker_ran = True
     while True:
+        steered: list[str] = []
         exit_code, hard_killed, cancelled = run_agy(
-            argv, brief, wt, events_path, stderr_path, timeout + KILL_GRACE_SECONDS, ctx.cancel, env)
-        outcome = parse_stream(events_path, stderr_path, exit_code, hard_killed, cancelled)
+            argv, brief, wt, events_path, stderr_path, hard_timeout, ctx.cancel, env,
+            poll=inbox.poll, steered=steered if len(steers) < MAX_STEERS else None)
+        outcome = parse(events_path, stderr_path, exit_code, hard_killed, cancelled)
+        if steered:
+            # The user redirected this worker: keep the interrupted segment as evidence, then resume its
+            # conversation with the new instruction (or, if it never got far enough to have one, restart).
+            steers.append(steered[0])
+            earlier.append(outcome)
+            kept = f"events.s{len(steers)}.ndjson"
+            try:
+                os.replace(events_path, str(task_dir / kept))
+                os.replace(stderr_path, str(task_dir / f"agy.stderr.s{len(steers)}.txt"))
+                with open(task_dir / kept, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"event": STEER_MARKER, "text": steered[0]}, ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+            with open(task_dir / "steer.log", "a", encoding="utf-8") as fh:
+                fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}  {steered[0]}\n")
+            _say(ctx, f"[agw] {task.id} steered")
+            conv = outcome.conversation_id or cur_conv
+            cur_conv = conv
+            note = ("The user interrupted you with a new instruction. Your previous turn was stopped, and any command "
+                    "you were running was killed. Instruction from the user:\n\n" + steered[0] + "\n\n"
+                    "Carry on with the same task while following this instruction, and finish with the same "
+                    "structured report as before.")
+            notes.append(note)
+            if conv:
+                argv = command(conv)
+                brief = note
+            else:
+                argv = command()
+                brief = brief0 + "".join("\n\n" + n for n in notes)
+            continue
+        if outcome.kind == "quota" and ctx.router is not None and account is not None:
+            # This account is out of quota: remember it, and if another account has headroom, restart the task there.
+            until = ctx.router.mark_exhausted(account.name, res.model)
+            nxt = ctx.router.pick(res.model, exclude=set(tried))
+            if nxt is not None:
+                earlier.append(outcome)
+                n = len(tried)
+                for path, keep in ((events_path, f"events.q{n}.ndjson"), (stderr_path, f"agy.stderr.q{n}.txt")):
+                    try:
+                        os.replace(path, str(task_dir / keep))
+                    except OSError:
+                        pass
+                hours = max(0.0, (until - time.time()) / 3600)
+                with open(task_dir / "account.log", "a", encoding="utf-8") as fh:
+                    fh.write(f"{datetime.datetime.now().isoformat(timespec='seconds')}  {account.name} out of quota "
+                             f"(back in ~{hours:.1f}h) -> {nxt[0].name}\n")
+                _say(ctx, f"[agw] {task.id} {account.name} out of quota, switching to {nxt[0].name}")
+                account = nxt[0]
+                tried.append(account.name)
+                res.account = account.name
+                note_meta()
+                cur_conv = ""
+                argv = command()
+                brief = brief0 + "".join("\n\n" + n for n in notes)
+                continue
         if (outcome.retryable and outcome.kind not in ("ok", "timeout", "auth", "interrupted")
                 and retries < MAX_TRANSIENT_RETRIES):
             retries += 1
@@ -614,11 +726,11 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     res.usage = _merge_usage([o.usage for o in earlier] + [outcome.usage])
     res.commands = [c for c in all_calls if c.name == "run_command"]
 
-    if outcome.kind in ("quota", "auth"):
+    quota_left = (outcome.kind == "quota" and ctx.router is not None
+                  and ctx.router.pick(res.model) is not None)       # another account can still take work
+    if outcome.kind in ("quota", "auth") and not quota_left:
         with ctx.lock:
-            if not ctx.stop_new.is_set():
-                ctx.stop_reason[:] = ["quota exhausted" if outcome.kind == "quota" else "auth failure"]
-                ctx.stop_new.set()
+            ctx.stopped.setdefault(engine, "quota exhausted" if outcome.kind == "quota" else "auth failure")
 
     report = normalize_report(outcome.structured, outcome.response)
     res.report = report
@@ -637,7 +749,8 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
                                         cancel=ctx.cancel)
     res.accept = accept_results or []
 
-    res.flags = task_flags(
+    steer_flag = [Flag(STEERED, f"redirected {len(steers)}x by user: {_first_line(steers[-1])[:80]}")] if steers else []
+    res.flags = steer_flag + task_flags(
         task=task, worktree=wt, worktree_base=cfg.worktree_dir, temp_root=ctx.temp_root, brain_dir=ctx.brain_dir,
         changes=changes, tool_calls=all_calls, report=report, diff=res.diff,
         worker_ran_ok=outcome.kind == "ok", accept_count=len(accept), branch_switched=switched)
@@ -658,10 +771,11 @@ def run_task(ctx: RunContext, task: Task) -> TaskResult:
     task_dir = ctx.run_dir / task.id
     wt = os.path.join(ctx.worktree_root, task.id)
     branch = f"agw/{ctx.run_id}/{task.id}" if task.mode == "edit" else ""
+    route = routing.resolve(task, cfg, ctx.model_override)       # checked for every task before the run began
     res = TaskResult(
         task_id=task.id, mode=task.mode, title=task.title, status="error", attempt=task.attempt,
-        max_attempts=1 + cfg.retry_limit, model=task.model or ctx.model, base_sha=ctx.base_sha,
-        task_dir=str(task_dir))
+        max_attempts=1 + cfg.retry_limit, model=route.model, base_sha=ctx.base_sha, task_dir=str(task_dir),
+        engine=route.engine, effort=route.effort, tier=route.tier)
     scratch = _Scratch()
     try:
         task_dir.mkdir(parents=True, exist_ok=True)
@@ -679,6 +793,7 @@ def run_task(ctx: RunContext, task: Task) -> TaskResult:
                 remove_worktree(ctx.repo, wt, root=ctx.worktree_root)
             except Exception:  # noqa: BLE001 - execute_run sweeps the whole worktree root again at the end
                 pass
+        shutil.rmtree(wt + ".tmp", ignore_errors=True)
         if branch and not res.branch:          # an edit task that kept no result must not leave a branch behind
             try:
                 _drop_untouched_branch(ctx, branch)
@@ -688,6 +803,14 @@ def run_task(ctx: RunContext, task: Task) -> TaskResult:
     _write_json(task_dir / "result.json", to_jsonable(res))
     _say(ctx, f"[agw] {task.id} {res.status} ({fmt_duration(res.duration_seconds)})")
     return res
+
+
+def _make_router(config: Config) -> Router | None:
+    """A router only when two or more accounts are configured; otherwise agw behaves exactly as before."""
+    if len(config.accounts) < 2:
+        return None
+    accounts = [Account(name, home) for name, home in config.accounts.items()]
+    return Router(accounts, config.agy_path, floor=config.quota_floor, ttl=config.usage_ttl_seconds)
 
 
 # ---- the whole run --------------------------------------------------------------------------------------------------
@@ -750,8 +873,11 @@ def execute_run(taskset: TaskSet, config: Config, repo: RepoInfo, *, model_overr
 
     worktree_root = os.path.join(config.worktree_dir, repo_slug(repo.main_root), run_id)
     started = datetime.datetime.now().isoformat(timespec="seconds")
+    origin = registry.origin()
+    routes = {task.id: dataclasses.asdict(routing.resolve(task, config, model_override)) for task in taskset.tasks}
+    registry.register_repo(repo.main_root)
     run_json: dict[str, Any] = {"run_id": run_id, "pid": os.getpid(), "status": "running", "started": started,
-                                "worktree_root": worktree_root}
+                                "worktree_root": worktree_root, "main_root": repo.main_root, "origin": origin, "routes": routes}
     start_token = process_start_time(os.getpid())
     if start_token:
         run_json["pid_start"] = start_token
@@ -781,10 +907,11 @@ def execute_run(taskset: TaskSet, config: Config, repo: RepoInfo, *, model_overr
 
         ctx = RunContext(
             run_id=run_id, run_dir=run_dir, repo=repo, config=config, taskset=taskset,
-            model=model_override or config.model, base_sha=base_sha, worktree_root=worktree_root,
+            base_sha=base_sha, worktree_root=worktree_root,
             deny_base=kept, temp_root=os.path.realpath(tempfile.gettempdir()), brain_dir=BRAIN_DIR,
-            schema_path=str(run_dir / "report.schema.json"), cancel=cancel, stop_new=threading.Event(),
-            stop_reason=[], retry_delay=retry_delay, progress=progress)
+            schema_path=str(run_dir / "report.schema.json"), cancel=cancel, stopped={},
+            retry_delay=retry_delay, progress=progress, router=_make_router(config),
+            model_override=model_override)
 
         with ThreadPoolExecutor(max_workers=config.max_parallel) as pool:
             try:
@@ -811,7 +938,8 @@ def execute_run(taskset: TaskSet, config: Config, repo: RepoInfo, *, model_overr
             run_id=run_id, base_sha=base_sha, base_ref=base_ref, main_root=repo.main_root, started=started,
             duration_seconds=time.monotonic() - t0, tasks=results, flags=flags,
             exit_code=_exit_code(results, flags, cancel), status="interrupted" if interrupted else "done",
-            pid=os.getpid(), pid_start=start_token or "", retry_limit=config.retry_limit)
+            pid=os.getpid(), pid_start=start_token or "", retry_limit=config.retry_limit, origin=origin,
+            routes=routes)
         _write_text(run_dir / "summary.txt", render_summary(result))
         _write_json(run_dir / "run.json", to_jsonable(result))
         return result

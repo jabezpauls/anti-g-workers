@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any, TextIO
 
-from agw.models import MODES, Task, TaskSet
+from agw.models import EFFORTS, ENGINES, MODES, TIERS, Task, TaskSet
 
 MAX_TASKS = 20
 MAX_TITLE_CHARS = 80
@@ -14,7 +14,8 @@ _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 
 _TOP_KEYS = ("version", "base", "snapshot_dirty", "context", "tasks")
 _TASK_KEYS = ("id", "mode", "title", "goal", "context", "files", "steps", "scope", "constraints",
-              "accept", "report", "model", "timeout_seconds", "attempt")
+              "accept", "report", "model", "timeout_seconds", "attempt", "engine",
+              "tier", "effort")
 _LIST_KEYS = ("context", "files", "steps", "scope", "constraints", "accept")
 
 
@@ -65,6 +66,17 @@ def _check_task(index: int, raw: object, seen_ids: set[str], errors: list[str]) 
                 fields[key] = value
             else:
                 errors.append(f'{where}: must be "read" or "edit"')
+        elif key == "engine":
+            if isinstance(value, str) and value in ENGINES:
+                fields[key] = value
+            else:
+                errors.append(f'{where}: must be "agy" or "codex"')
+        elif key in ("tier", "effort"):
+            allowed = TIERS if key == "tier" else EFFORTS
+            if isinstance(value, str) and value in allowed:
+                fields[key] = value
+            else:
+                errors.append(f"{where}: must be one of: {', '.join(allowed)}")
         elif key == "title":
             if not isinstance(value, str):
                 errors.append(f"{where}: must be a string")
