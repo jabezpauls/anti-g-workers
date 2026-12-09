@@ -8,7 +8,7 @@ const WINDOW = { five_hour: "5 hours", weekly: "Week" };
 
 const state = {
   token: "", data: null, usage: null, view: "sessions", session: "", agent: null, tab: "activity",
-  detail: null, detailError: "", note: "", filter: "all", opener: "", armed: {}, keys: {},
+  detail: null, detailError: "", note: "", filter: "all", show: "all", opener: "", armed: {}, keys: {},
 };
 const TABS = ["activity", "result", "changes", "brief", "logs"];
 const QUIET_AFTER = 180;   // seconds without an event before a running agent is worth a glance
@@ -150,8 +150,9 @@ function kind(run, agent) {
   if (agent.state !== "ok") return "look";
   return agent.has_patch ? "ready" : "done";
 }
-const KINDS = [["failed", "failed"], ["look", "to check"], ["ready", "to apply"], ["running", "running"],
-  ["pending", "waiting"], ["done", "finished"]];
+// In the order they are listed: what is working now, then what is waiting on you.
+const KINDS = [["running", "running"], ["pending", "waiting"], ["failed", "failed"], ["look", "to check"],
+  ["ready", "to apply"], ["done", "finished"]];
 const RANK = Object.fromEntries(KINDS.map(([name], i) => [name, i]));
 const needsLook = (session) => allAgents(session).some((x) => ["failed", "look"].includes(kind(x.run, x.agent)));
 
@@ -162,7 +163,7 @@ function tally(session) {
     h("span", { class: `count ${name}` }, h("span", { class: "mark" }), `${totals[name]} ${word}`)));
 }
 
-// One lamp per agent, in the order they need you, so a long list can be read by colour before words.
+// One lamp per agent, in the same order as the cards, so a long list can be read by colour before words.
 function lamps(session) {
   const kinds = allAgents(session).map((x) => kind(x.run, x.agent)).sort((a, b) => RANK[a] - RANK[b]);
   return h("span", { class: "lamps", "aria-hidden": "true" }, kinds.map((k) => h("span", { class: k })));
@@ -183,7 +184,7 @@ function renderList() {
     shown.map((s) => h("button", {
       type: "button", class: `item ${s.id === state.session ? "on" : ""}`, "data-key": `session:${s.id}`,
       "aria-current": s.id === state.session ? "true" : null,
-      onclick: () => { state.session = s.id; closeDrawer(); render(); },
+      onclick: () => { state.session = s.id; state.show = "all"; closeDrawer(); render(); },
     },
       h("span", { class: "name", title: s.title }, s.title),
       h("span", { class: "meta" }, h("span", { class: "where" },
@@ -193,6 +194,21 @@ function renderList() {
     )),
     shown.length ? null : h("p", { class: "empty small" }, !sessions.length ? "No sessions yet."
       : state.filter === "look" ? "Nothing needs a look." : "Nothing is running."));
+}
+
+// Which agents the session page lists. "Running" includes those still waiting to start.
+const SHOWS = [["all", "All"], ["running", "Running"], ["failed", "Failed"], ["look", "To check"],
+  ["ready", "To apply"], ["done", "Finished"]];
+const shows = (name, k) => name === "all" || k === name || (name === "running" && k === "pending");
+
+function showPicker(agents) {
+  return h("fieldset", { class: "show" }, h("legend", {}, "Show"), SHOWS.map(([name, label]) => {
+    const found = agents.filter((x) => shows(name, kind(x.run, x.agent))).length;
+    return h("label", { class: `${name} ${found ? "" : "none"}` },
+      h("input", { type: "radio", name: "show", value: name, checked: state.show === name, "data-key": `show:${name}`,
+        onchange: () => { state.show = name; renderSession(); } }),
+      name === "all" ? null : h("span", { class: "mark" }), label, h("span", { class: "num muted" }, `${found}`));
+  }));
 }
 
 function stateBadge(value) {
@@ -248,7 +264,7 @@ function renderSession() {
   const session = currentSession();
   const node = $("#session");
   const times = session ? [allAgents(session).map((x) => quietFor(x.agent)), session.runs.map((r) => ago(r.started))] : [];
-  if (!changed("session", [session, state.agent, times])) return;
+  if (!changed("session", [session, state.agent, state.show, times])) return;
   if (!session) {
     swap(node, emptyPage("No agents yet",
       "Ask Claude Code or Codex to use Gemini or Codex agents, or start one here. Opening agw from inside a "
@@ -260,21 +276,23 @@ function renderSession() {
   const agents = allAgents(session);
   const sum = (engine) => agents.filter((x) => x.agent.engine === engine)
     .reduce((n, x) => n + x.agent.tokens_in + x.agent.tokens_out, 0);
-  // Whatever needs you comes first; within a group the newest run stays on top.
+  // Running agents come first; within a group the newest run stays on top.
   const column = (engine) => {
     const mine = agents.filter((x) => x.agent.engine === engine)
       .sort((a, b) => RANK[kind(a.run, a.agent)] - RANK[kind(b.run, b.agent)]);
+    const listed = mine.filter((x) => shows(state.show, kind(x.run, x.agent)));
     return h("div", { class: `column ${engine}` },
       h("h2", {}, h("span", { class: "dot engine" }), `${ENGINE[engine]} agents`,
         h("span", { class: "muted num" }, `${mine.length} · ${count(sum(engine))} tokens`)),
-      mine.length ? mine.map((x) => card(x.run, x.agent))
-        : h("p", { class: "muted small" }, `No ${ENGINE[engine]} agents in this session.`));
+      listed.length ? listed.map((x) => card(x.run, x.agent))
+        : h("p", { class: "muted small" }, mine.length ? `No ${ENGINE[engine]} agents match this choice.`
+          : `No ${ENGINE[engine]} agents in this session.`));
   };
   swap(node,
     h("h1", {}, session.title),
     h("div", { class: "muted small" }, `${PLANNER[session.planner] || session.planner}`
       + (session.session ? `, session ${session.session.slice(0, 8)}` : "") + ` in ${session.projects.join(", ")}`),
-    h("div", { class: "summary" }, tally(session)),
+    showPicker(agents),
     h("div", { class: "columns" }, column("agy"), column("codex")),
     h("div", { class: "runs" }, h("h3", {}, "Runs"), session.runs.map((run) => h("div", { class: "run-row num" },
       h("code", {}, run.run_id), h("span", {}, run.repo_name), h("span", { class: "muted" }, ago(run.started)),
