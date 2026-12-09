@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
@@ -222,10 +223,20 @@ def test_timeout_is_reported_without_acceptance(agw_env: AgwEnv) -> None:
         "actions": [WRITE_APP]})
     result, repo, _ = go(agw_env, [edit_task(timeout_seconds=60, accept=["true"])])
     t = result.tasks[0]
-    assert (t.status, t.reason) == ("timeout", "worker timed out after 60s")
+    assert t.status == "timeout" and re.fullmatch(r"worker timed out after \d+s \(limit 60s\)", t.reason)
+    assert t.exit_code == 3
     assert not (runner.runs_root(repo) / result.run_id / "t1" / "accept.log").exists()
     assert t.accept == [] and t.branch      # partial work is still committed for inspection
     assert result.exit_code == EXIT_TASKS_FAILED
+
+
+def test_quota_with_agys_timeout_exit_code_is_not_a_timeout(agw_env: AgwEnv) -> None:
+    agw_env.set_scenarios(default={
+        "exit_code": 3, "result_status": "ERROR", "finished_reason": "error", "structured_output": None,
+        "error": "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 3h49m"})
+    result, _, _ = go(agw_env, [edit_task(timeout_seconds=3600)])
+    t = result.tasks[0]
+    assert t.status == "error" and t.reason.startswith("quota:") and t.exit_code == 3
 
 
 # ---- 9 / 10. quota and auth ---------------------------------------------------------------------------------

@@ -649,10 +649,12 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     res.worker_ran = True
     while True:
         steered: list[str] = []
+        turn_began = time.monotonic()
         exit_code, hard_killed, cancelled = run_agy(
             argv, brief, wt, events_path, stderr_path, hard_timeout, ctx.cancel, env,
             poll=inbox.poll, steered=steered if len(steers) < MAX_STEERS else None)
         outcome = parse(events_path, stderr_path, exit_code, hard_killed, cancelled)
+        turn_seconds, res.exit_code = time.monotonic() - turn_began, exit_code
         if steered:
             # The user redirected this worker: keep the interrupted segment as evidence, then resume its
             # conversation with the new instruction (or, if it never got far enough to have one, restart).
@@ -757,7 +759,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
 
     status, why = decide_status(
         mode=task.mode, not_started_reason="", setup_failure="", outcome=outcome, timeout_seconds=timeout,
-        report=report, changes=changes, accept=res.accept)
+        report=report, changes=changes, accept=res.accept, elapsed_seconds=turn_seconds)
     if accept_results is not None and ctx.cancel.is_set() and (
             len(accept_results) < len(accept) or accept_results[-1].tail[-1:] == ["(interrupted)"]):
         status, why = "error", "interrupted: acceptance checks were stopped"

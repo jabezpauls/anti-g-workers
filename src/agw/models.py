@@ -230,6 +230,7 @@ class TaskResult:
     engine: str = "agy"
     effort: str = ""
     tier: str = ""
+    exit_code: int | None = None             # the worker process's last exit code (None: never started)
 
 
 @dataclass
