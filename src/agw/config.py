@@ -15,7 +15,7 @@ from agw.models import EFFORTS, ENGINES, TIERS, Config
 
 CONFIG_KEYS: tuple[str, ...] = (
     "model", "max_parallel", "timeout_seconds", "sandbox", "retry_limit", "accept",
-    "accept_timeout_seconds", "setup", "deny_write", "agy_path", "worktree_dir",
+    "accept_timeout_seconds", "setup", "link", "deny_write", "agy_path", "worktree_dir",
     "accounts", "quota_floor", "usage_ttl_seconds",
     "engine", "codex_path", "codex_model", "codex_effort", "codex_network",
     "tiers",
@@ -44,7 +44,11 @@ def user_config_path() -> pathlib.Path:
 
 
 def default_worktree_dir() -> str:
-    """The default parent directory for worker worktrees: <system temp>/agw-<user>."""
+    """The default parent directory for worker worktrees: <user cache dir>/agw/worktrees. It is on disk on
+    purpose: the system temp dir is often RAM (tmpfs). Windows keeps <system temp>/agw-<user>."""
+    if os.name != "nt":
+        cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+        return _real_parent(os.path.join(cache, "agw", "worktrees"))
     try:
         user = getpass.getuser() or "user"
     except Exception:  # noqa: BLE001 - getuser can raise KeyError/OSError/ImportError on odd systems
@@ -134,6 +138,16 @@ def _string_list(value: object) -> str | None:
     return None if _is_str_list(value) else "must be a list of strings"
 
 
+def _link_list(value: object) -> str | None:
+    if not _is_str_list(value):
+        return "must be a list of strings"
+    for entry in value:  # type: ignore[attr-defined]
+        parts = os.path.normpath(entry).split(os.sep) if entry else [""]
+        if os.path.isabs(entry) or parts[0] in ("", ".", "..", ".git"):
+            return f"{entry!r} must be a path inside the repository, relative to its root"
+    return None
+
+
 def _agy_path(value: object) -> str | None:
     if isinstance(value, str):
         return None if value else "must not be empty"
@@ -203,6 +217,7 @@ _VALIDATORS: dict[str, Callable[[object], str | None]] = {
     "accept": _string_list,
     "accept_timeout_seconds": _int_range(10, 7200),
     "setup": _string_list,
+    "link": _link_list,
     "deny_write": _string_list,
     "agy_path": _agy_path,
     "worktree_dir": _string,
@@ -297,6 +312,7 @@ def load_config(main_root: str | None, overrides: dict[str, object] | None = Non
     values["deny_write"] = [os.path.realpath(os.path.expanduser(p)) for p in values["deny_write"]]
     values["accept"] = list(values["accept"])
     values["setup"] = list(values["setup"])
+    values["link"] = [os.path.normpath(p) for p in values["link"]]
     values["accounts"] = dict(values["accounts"])
     return Config(**values, sources=sources)
 

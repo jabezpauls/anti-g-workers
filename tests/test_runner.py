@@ -239,6 +239,24 @@ def test_quota_with_agys_timeout_exit_code_is_not_a_timeout(agw_env: AgwEnv) -> 
     assert t.status == "error" and t.reason.startswith("quota:") and t.exit_code == 3
 
 
+def test_linked_paths_reach_the_worktree_and_are_never_committed(agw_env: AgwEnv) -> None:
+    for rel in (".venv/bin/tool", "data/models/w.bin"):
+        path = agw_env.repo / rel
+        path.parent.mkdir(parents=True)
+        path.write_text("keep", encoding="utf-8")
+    (agw_env.repo / ".gitignore").write_text(".venv/\ndata/\n", encoding="utf-8")   # `.venv/` misses a symlink
+    run_git(["add", ".gitignore"], agw_env.repo)
+    run_git(["commit", "-q", "-m", "ignore"], agw_env.repo)
+    agw_env.set_scenarios(default={"actions": [WRITE_APP]})
+    result, _, _ = go(agw_env, [edit_task(accept=["test -f .venv/bin/tool && test -f data/models/w.bin"])],
+                      cfg={"link": [".venv", "data/models", "nope"]})
+    t = result.tasks[0]
+    assert t.status == "ok", (t.reason, t.accept)
+    assert [path for _letter, path in t.diff.files] == ["app.py"]
+    assert (agw_env.repo / ".venv/bin/tool").read_text(encoding="utf-8") == "keep"       # cleanup kept the originals
+    assert (agw_env.repo / "data/models/w.bin").read_text(encoding="utf-8") == "keep"
+
+
 # ---- 9 / 10. quota and auth ---------------------------------------------------------------------------------
 
 def test_quota_stops_new_tasks(agw_env: AgwEnv) -> None:

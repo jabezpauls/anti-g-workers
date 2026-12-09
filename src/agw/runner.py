@@ -465,6 +465,22 @@ def _drop_untouched_branch(ctx: RunContext, branch: str) -> None:
         delete_branch(ctx.repo, branch)
 
 
+def _link_paths(ctx: RunContext, task: Task, wt: str) -> None:
+    """Symlink the configured paths of the main checkout (a .venv, model weights) into a new worktree."""
+    for rel in ctx.config.link:
+        source, target = os.path.join(ctx.repo.main_root, rel), os.path.join(wt, rel)
+        if os.path.lexists(target):
+            continue                         # tracked files win
+        if not os.path.exists(source):
+            _say(ctx, f"[agw] {task.id} link: {rel} is not in the main checkout")
+            continue
+        parent = os.path.dirname(target)
+        if not path_within(os.path.realpath(parent), wt):      # a tracked symlink must not lead outside
+            continue
+        os.makedirs(parent, exist_ok=True)
+        os.symlink(source, target)
+
+
 def _run_setup(ctx: RunContext, task: Task, wt: str, env: dict[str, str], task_dir: pathlib.Path) -> tuple[str, bool]:
     """Run the setup commands one by one. Returns (failure text or "", interrupted?)."""
     log_path = task_dir / "setup.log"
@@ -579,6 +595,11 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     env = _child_env()
     env.update({"AGW_MAIN_ROOT": ctx.repo.main_root, "AGW_WORKTREE": wt, "AGW_RUN_ID": ctx.run_id,
                 "AGW_TASK_ID": task.id})
+
+    try:
+        _link_paths(ctx, task, wt)
+    except OSError as exc:
+        return "error", f"setup failed: link: {exc.strerror or exc} ({exc.filename})"
 
     setup_failure, interrupted = _run_setup(ctx, task, wt, env, task_dir)
     if interrupted:
