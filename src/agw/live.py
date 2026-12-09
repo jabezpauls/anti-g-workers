@@ -295,7 +295,7 @@ def _read_json(path: str | os.PathLike[str]) -> dict[str, Any] | None:
 
 
 def task_states(run_dir: str | os.PathLike[str], run_alive: bool) -> list[dict[str, Any]]:
-    """One dict per task: id, mode, title, state (pending|running|abandoned|ok|failed|error|timeout|skipped),
+    """One dict per task: id, mode, title, state (pending|running|abandoned|ok|partial|failed|error|timeout|skipped),
     last (the latest thing the worker did) and idle (seconds since its last event)."""
     base = pathlib.Path(run_dir)
     tasks = (_read_json(base / "tasks.json") or {}).get("tasks", [])

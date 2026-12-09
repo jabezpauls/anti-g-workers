@@ -108,7 +108,7 @@ input, select, textarea { background: var(--surface); border: 1px solid var(--li
 .state.running .dot { background: var(--agy); animation: blink 1.4s ease-in-out infinite; }
 .state.ok .dot { background: var(--good); }
 .state.failed .dot, .state.error .dot, .state.timeout .dot { background: var(--bad); }
-.state.skipped .dot, .state.abandoned .dot { background: var(--warn); }
+.state.partial .dot, .state.skipped .dot, .state.abandoned .dot { background: var(--warn); }
 @keyframes blink { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .state.running .dot { animation: none; } }
 

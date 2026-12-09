@@ -133,7 +133,7 @@ Exit codes of `agw run`:
 
 ### Reading the summary
 
-Each task prints `[status] id mode "title" duration attempt a/max`, followed by the diff size and branch, the acceptance result, the commands the worker ran, any `flags:` and the worker's report. Statuses are `ok`, `failed`, `error`, `timeout` and `skipped`. Flags to look at first:
+Each task prints `[status] id mode "title" duration attempt a/max`, followed by the diff size and branch, the acceptance result, the commands the worker ran, any `flags:` and the worker's report. Statuses are `ok`, `partial` (no check failed, but the worker reported open items: see its `report:`, `concerns:` and `blocked:` lines), `failed`, `error`, `timeout` and `skipped`. Flags to look at first:
 
 | flag | meaning |
 |---|---|

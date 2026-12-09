@@ -17,7 +17,7 @@ MODES = ("read", "edit")
 TIERS = ("light", "standard", "heavy", "max")          # how hard a task is; agw.routing maps it to a model
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 ENGINES = ("agy", "codex")             # who runs a task: Antigravity (Gemini) or the Codex CLI
-TASK_STATUSES = ("ok", "failed", "error", "timeout", "skipped")
+TASK_STATUSES = ("ok", "partial", "failed", "error", "timeout", "skipped")
 REPORT_STATUSES = ("done", "partial", "blocked")      # Report.status may also be "missing"
 OUTCOME_KINDS = ("ok", "timeout", "interrupted", "quota", "auth", "model", "error")
 
