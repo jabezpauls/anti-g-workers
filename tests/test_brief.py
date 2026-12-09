@@ -165,3 +165,8 @@ def test_task_id_line_single_trailing_newline_no_markers(mode: str) -> None:
     assert got.endswith("\n") and not got.endswith("\n\n")
     assert "⟨" not in got and "⟩" not in got
     assert "\n\n\n" not in got
+
+
+def test_sandbox_note_is_only_for_sandboxed_engines() -> None:
+    assert "## Sandbox" in render_brief(Task(id="t", goal="g"), [], "/w", [], sandboxed=True)
+    assert "## Sandbox" not in render_brief(Task(id="t", goal="g"), [], "/w", [])

@@ -38,6 +38,10 @@ _RULES = """\
 6. Never claim success you have not verified. If the goal is not fully met, use status "partial" or "blocked" and say why in `summary`.
 7. Finish with the JSON report described below and nothing else."""
 
+_SANDBOX = """\
+## Sandbox
+Your commands run in an OS sandbox that can block the network, sockets and writes outside the working directory, so some tests may fail or hang for that reason alone. Give long commands a time limit. If a check cannot run only because of the sandbox, do not change code or tests to get around it, and do not report "partial" for it: say what could not run in `concerns`. The acceptance commands are run again outside the sandbox after you finish."""
+
 _FINDINGS_READ = (
     "your answer to the goal. Be specific: file paths, function or class names, line numbers, "
     "short code excerpts where they help. No filler. At most 400 words."
@@ -60,7 +64,8 @@ def _bullets(items: list[str]) -> str:
     return "\n".join(f"- {item}" for item in items)
 
 
-def render_brief(task: Task, shared_context: list[str], worktree: str, accept: list[str]) -> str:
+def render_brief(task: Task, shared_context: list[str], worktree: str, accept: list[str],
+                 sandboxed: bool = False) -> str:
     """Return the worker brief for `task`, exactly as specified in spec section 10 (ends with one newline)."""
     edit = task.mode == "edit"
     sections: list[str] = [
@@ -97,6 +102,8 @@ def render_brief(task: Task, shared_context: list[str], worktree: str, accept: l
         sections.append(f"## Acceptance checks\n{_ACCEPT_HEAD}\n{commands}\n{_ACCEPT_TAIL}")
 
     sections.append(_RULES)
+    if sandboxed:
+        sections.append(_SANDBOX)
 
     findings = _FINDINGS_EDIT if edit else _FINDINGS_READ
     if task.report:
