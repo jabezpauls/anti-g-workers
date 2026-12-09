@@ -296,7 +296,7 @@ def _read_json(path: str | os.PathLike[str]) -> dict[str, Any] | None:
 
 def task_states(run_dir: str | os.PathLike[str], run_alive: bool) -> list[dict[str, Any]]:
     """One dict per task: id, mode, title, state (pending|running|abandoned|ok|partial|failed|error|timeout|skipped),
-    last (the latest thing the worker did) and idle (seconds since its last event)."""
+    last (the latest thing the worker did), idle (seconds since its last event) and elapsed (seconds of work)."""
     base = pathlib.Path(run_dir)
     tasks = (_read_json(base / "tasks.json") or {}).get("tasks", [])
     rows: list[dict[str, Any]] = []
@@ -313,7 +313,12 @@ def task_states(run_dir: str | os.PathLike[str], run_alive: bool) -> list[dict[s
             state = "running" if run_alive else "abandoned"
         else:
             state = "pending" if run_alive else "abandoned"
-        last, idle = "", None
+        last, idle, elapsed = "", None, None
+        if result is not None:
+            elapsed = result.get("duration_seconds")
+        elif state == "running":
+            began = (_read_json(tdir / "meta.json") or {}).get("started_at")
+            elapsed = max(0.0, time.time() - began) if isinstance(began, (int, float)) else None
         if state == "running" and files:
             fmt = Formatter()
             events, _ = _read_events(files[-1], 0, tail=True)
@@ -326,7 +331,8 @@ def task_states(run_dir: str | os.PathLike[str], run_alive: bool) -> list[dict[s
         elif state == "running":
             last = "setting up"
         rows.append({"id": tid, "mode": item.get("mode", "read"), "title": item.get("title", ""),
-                     "state": state, "last": last, "idle": idle})
+                     "state": state, "last": last, "idle": idle,
+                     "elapsed": elapsed})
     return rows
 
 
