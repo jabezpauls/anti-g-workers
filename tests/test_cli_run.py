@@ -356,18 +356,18 @@ def test_clean_refuses_a_running_run(ran, capsys) -> None:
 
 # ---- config / doctor ------------------------------------------------------------------------------------------------
 
-def test_config_prints_twenty_lines(cli_env, capsys) -> None:
+def test_config_prints_one_line_per_key(cli_env, capsys) -> None:
     assert cli_env.call("config") == 0
     out = out_err(capsys)[0]
     lines = out.splitlines()
-    assert len(lines) == 20 and lines[0].startswith("model = ") and lines[0].endswith("# default")
+    assert len(lines) == 21 and lines[0].startswith("model = ") and lines[0].endswith("# default")
     assert any(line.startswith("agy_path = ") and str(cli_env.config_path) in line for line in lines)
 
 
 def test_config_invalid_and_outside_repo(cli_env, capsys, monkeypatch, tmp_path) -> None:
     monkeypatch.chdir(tmp_path)
     assert cli_env.call("config") == 0
-    assert len(out_err(capsys)[0].splitlines()) == 20
+    assert len(out_err(capsys)[0].splitlines()) == 21
     cli_env.config_path.write_text("bogus = 1\n", encoding="utf-8")
     assert cli_env.call("config") == 2
     assert "bogus: unknown key" in out_err(capsys)[1]

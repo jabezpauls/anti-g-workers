@@ -105,6 +105,7 @@ class Config:
     accept: list[str] = field(default_factory=list)
     accept_timeout_seconds: int = 600
     setup: list[str] = field(default_factory=list)
+    link: list[str] = field(default_factory=list)    # repo paths symlinked from the main checkout into worktrees
     deny_write: list[str] = field(default_factory=lambda: ["~/.ssh", "~/.gnupg", "~/.aws"])
     agy_path: list[str] = field(default_factory=lambda: ["agy"])
     worktree_dir: str = ""

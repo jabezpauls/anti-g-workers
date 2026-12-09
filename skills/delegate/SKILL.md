@@ -29,7 +29,7 @@ Use `"mode": "read"` (the default) for exploration: file-writing tools are disab
 
 Workers see the base commit (HEAD), not uncommitted edits. If tasks depend on uncommitted tracked changes, set top-level `"snapshot_dirty": true` in the tasks file (untracked files are never included), or commit first.
 
-Worktrees contain ONLY tracked files: no `.venv`, `node_modules` or build outputs. Check `agw config` for `setup`. If there is none, write `accept` commands that use the main tree's tools via `$AGW_MAIN_ROOT` (exported to agy, setup and acceptance commands), e.g. `"$AGW_MAIN_ROOT/.venv/bin/python" -m pytest -q tests/test_x.py`.
+Worktrees contain ONLY tracked files: no `.venv`, `node_modules` or build outputs. Check `agw config` for `link` and `setup`; `link = [".venv"]` in `.agw.toml` symlinks paths from the main checkout. If there is neither, write `accept` commands that use the main tree's tools via `$AGW_MAIN_ROOT` (exported to agy, setup and acceptance commands), e.g. `"$AGW_MAIN_ROOT/.venv/bin/python" -m pytest -q tests/test_x.py`.
 
 ## 3. Write the tasks
 Gemini performs well only with explicit, structured instructions. agw turns your fields into a fixed brief.
