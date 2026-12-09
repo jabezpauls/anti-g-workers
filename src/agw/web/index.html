@@ -11,11 +11,11 @@
   <header class="top">
     <div class="brand"><img src="/icon.svg" alt="" width="22" height="22"><span>agw</span></div>
     <nav class="tabs" aria-label="Views">
-      <button type="button" data-view="sessions" class="on">Sessions</button>
+      <button type="button" data-view="sessions" class="on" aria-current="page">Sessions</button>
       <button type="button" data-view="usage">Usage</button>
     </nav>
     <div id="meters" class="meters" aria-label="Quota left"></div>
-    <button type="button" id="theme" class="ghost">Theme</button>
+    <button type="button" id="theme" class="ghost" title="Switch colour theme">Theme</button>
     <button type="button" id="new" class="primary">New agent</button>
   </header>
 
@@ -23,11 +23,13 @@
 
   <main id="sessions-view" class="layout">
     <aside id="list" class="list" aria-label="Sessions"></aside>
-    <section id="session" class="session"></section>
+    <section id="session" class="session"><p class="empty">Loading your agents.</p></section>
     <aside id="drawer" class="drawer" aria-label="Agent" hidden></aside>
   </main>
 
   <main id="usage-view" class="usage" hidden></main>
+
+  <div id="notice" class="notice" role="status" hidden></div>
 
   <dialog id="new-dialog">
     <form id="new-form" method="dialog">
