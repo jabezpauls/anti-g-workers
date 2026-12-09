@@ -439,7 +439,7 @@ def decide_status(*, mode: str, not_started_reason: str, setup_failure: str, out
     if any(r.exit_code != 0 for r in accept):
         return "failed", "acceptance failed"
     if report.status == "partial":
-        return "failed", "worker reported partial"
+        return "partial", "worker reported partial"
     if mode == "read" and report.status == "missing" and not report.findings.strip():
         return "failed", "no report"
     return "ok", ""

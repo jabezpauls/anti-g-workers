@@ -109,6 +109,7 @@ While it runs, don't edit files the workers are working on, and don't redo their
 ## 4. Verify, cheapest first
 The run ends with a compact summary. For each task:
 - `[ok]`, no `flags:` line, and `accept: pass`: trust the acceptance result. `accept: none` / `NO_ACCEPT` on an edit task means it is unverified: read the diff. For other edit tasks, read the diff (`agw show <run> <task> --diff`) only if the area is risky: security, data migrations, concurrency, public API, or deleted files.
+- `[partial]`: no check failed, but the worker says something is left. Read its `report:`, `concerns:` and `blocked:` lines; if the open item is outside the task, accept the result as you would an `[ok]` one.
 - `[failed]`, `[error]`, `[timeout]`, or any `flags:` line: investigate before acting, with `agw show <run> <task>` (details), `--log` (acceptance output, plus setup and agy stderr) and `--diff`.
 - Read tasks: the `findings` are the answer. Spot-check one or two concrete claims (open the cited file:line) before relying on them.
 - `OUT_OF_SCOPE_WRITE`, `SUSPICIOUS_COMMAND`, `MAIN_TREE_CHANGED`: check what changed outside the worktree (`git status`, plus the listed paths) and tell the user.

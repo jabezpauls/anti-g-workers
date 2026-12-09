@@ -150,7 +150,7 @@ def _child_env() -> dict[str, str]:
 
 def _counts_text(statuses: list[str]) -> str:
     parts = [f"{statuses.count('ok')} ok"]
-    for status in ("failed", "error", "timeout", "skipped"):
+    for status in ("partial", "failed", "error", "timeout", "skipped"):
         n = statuses.count(status)
         if n:
             parts.append(f"{n} {status}")

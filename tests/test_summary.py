@@ -315,3 +315,13 @@ def test_events() -> None:
     assert out[3].startswith("   5 weird {\"k\": \"v") and len(out[3]) == len("   5 weird ") + 120
     assert out[4] == "   6 empty {}"
     assert render_events([]) == "(no tool calls)\n"
+
+
+def test_partial_task_is_counted_and_shows_checks_and_open_items() -> None:
+    tr = task(status="partial", reason="worker reported partial", worker_ran=True, accept=[AcceptResult("true", 0)],
+              report=Report("partial", "done bar one", concerns=["full suite not run"]))
+    run = RunResult(run_id="r", base_sha="a" * 40, base_ref="main", main_root="/x", started="", duration_seconds=1,
+                    tasks=[tr])
+    text = render_summary(run)
+    assert "0 ok, 1 partial" in text and "[partial]" in text
+    assert "accept: pass (1/1)" in text and "concerns: full suite not run" in text

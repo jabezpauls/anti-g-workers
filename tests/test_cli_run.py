@@ -104,7 +104,7 @@ def test_run_reads_tasks_from_a_file(cli_env, capsys, tmp_path) -> None:
 def test_run_exit_one_when_a_task_fails(cli_env, capsys) -> None:
     cli_env.set_scenarios(default={"structured_output": dict(READ_REPORT, status="partial")})
     code, out, _ = do_run(cli_env, capsys, READ)
-    assert code == 1 and "[failed] look" in out
+    assert code == 1 and "[partial] look" in out
 
 
 def test_run_progress_goes_to_stderr(cli_env, capsys) -> None:

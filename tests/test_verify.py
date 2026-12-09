@@ -461,7 +461,7 @@ def test_status_rule7_acceptance() -> None:
 
 
 def test_status_rule8_partial() -> None:
-    assert _decide(report=Report("partial", "s")) == ("failed", "worker reported partial")
+    assert _decide(report=Report("partial", "s")) == ("partial", "worker reported partial")
 
 
 def test_status_rule9_read_no_report() -> None:

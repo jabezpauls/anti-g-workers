@@ -20,7 +20,7 @@ MAX_EVENT_COMMAND_CHARS = 200
 MAX_EVENT_PARAMS_CHARS = 120
 
 _STATUS_WITH_ERROR_LINE = ("error", "timeout", "skipped")
-_STATUS_WITH_RESULT_CHECKS = ("ok", "failed")
+_STATUS_WITH_RESULT_CHECKS = ("ok", "partial", "failed")
 
 
 # ---- helpers -------------------------------------------------------------------------------------
@@ -91,7 +91,7 @@ def _diff_text(diff: DiffStat | None) -> str:
 
 def _counts(tasks: list[TaskResult]) -> str:
     parts = [f"{sum(1 for t in tasks if t.status == 'ok')} ok"]
-    for status in ("failed", "error", "timeout", "skipped"):
+    for status in ("partial", "failed", "error", "timeout", "skipped"):
         n = sum(1 for t in tasks if t.status == status)
         if n:
             parts.append(f"{n} {status}")
