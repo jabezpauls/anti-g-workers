@@ -419,7 +419,7 @@ def _error_reason(outcome: AgyOutcome) -> str:
 
 def decide_status(*, mode: str, not_started_reason: str, setup_failure: str, outcome: AgyOutcome | None,
                   timeout_seconds: int, report: Report, changes: list[str],
-                  accept: list[AcceptResult]) -> tuple[str, str]:
+                  accept: list[AcceptResult], elapsed_seconds: float | None = None) -> tuple[str, str]:
     """Final task status and reason; the first matching rule of spec section 9 wins."""
     if not_started_reason:
         return "skipped", f"not started: {not_started_reason}"
@@ -428,7 +428,8 @@ def decide_status(*, mode: str, not_started_reason: str, setup_failure: str, out
     if outcome is None:
         return "error", "error: agy did not run"
     if outcome.kind == "timeout":
-        return "timeout", f"worker timed out after {timeout_seconds}s"
+        ran = timeout_seconds if elapsed_seconds is None else round(elapsed_seconds)
+        return "timeout", f"worker timed out after {ran}s (limit {timeout_seconds}s)"
     if outcome.kind != "ok":
         return "error", _error_reason(outcome)
     if report.status == "blocked":

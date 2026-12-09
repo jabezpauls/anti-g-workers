@@ -422,7 +422,7 @@ def test_status_rule2_setup_failed() -> None:
 
 
 def test_status_rule3_timeout() -> None:
-    assert _decide(outcome=_outcome(kind="timeout", status="ERROR")) == ("timeout", "worker timed out after 1200s")
+    assert _decide(outcome=_outcome(kind="timeout", status="ERROR")) == ("timeout", "worker timed out after 1200s (limit 1200s)")
 
 
 @pytest.mark.parametrize("kind", ["quota", "auth", "model", "interrupted", "error"])
@@ -474,7 +474,7 @@ def test_status_rule9_read_no_report() -> None:
 
 def test_status_precedence() -> None:
     timeout = _outcome(kind="timeout", status="ERROR")
-    assert _decide(outcome=timeout, accept=[AcceptResult("a", 1)]) == ("timeout", "worker timed out after 1200s")
+    assert _decide(outcome=timeout, accept=[AcceptResult("a", 1)]) == ("timeout", "worker timed out after 1200s (limit 1200s)")
     assert _decide(report=Report("blocked", "s"), changes=[]) == ("failed", "worker blocked")
     assert _decide(changes=[], accept=[AcceptResult("a", 1)]) == ("failed", "no changes")
     assert _decide(report=Report("partial", "s"), accept=[AcceptResult("a", 1)]) == ("failed", "acceptance failed")
