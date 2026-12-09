@@ -29,7 +29,7 @@ Use `"mode": "read"` (the default) for exploration: file-writing tools are disab
 
 Workers see the base commit (HEAD), not uncommitted edits. If tasks depend on uncommitted tracked changes, set top-level `"snapshot_dirty": true` in the tasks file (untracked files are never included), or commit first.
 
-Worktrees contain ONLY tracked files: no `.venv`, `node_modules` or build outputs. Check `agw config` for `setup`. If there is none, write `accept` commands that use the main tree's tools via `$AGW_MAIN_ROOT` (exported to agy, setup and acceptance commands), e.g. `"$AGW_MAIN_ROOT/.venv/bin/python" -m pytest -q tests/test_x.py`.
+Worktrees contain ONLY tracked files: no `.venv`, `node_modules` or build outputs. Check `agw config` for `link` and `setup`; `link = [".venv"]` in `.agw.toml` symlinks paths from the main checkout. If there is neither, write `accept` commands that use the main tree's tools via `$AGW_MAIN_ROOT` (exported to agy, setup and acceptance commands), e.g. `"$AGW_MAIN_ROOT/.venv/bin/python" -m pytest -q tests/test_x.py`.
 
 ## 3. Write the tasks
 Gemini performs well only with explicit, structured instructions. agw turns your fields into a fixed brief.
@@ -109,6 +109,7 @@ While it runs, don't edit files the workers are working on, and don't redo their
 ## 4. Verify, cheapest first
 The run ends with a compact summary. For each task:
 - `[ok]`, no `flags:` line, and `accept: pass`: trust the acceptance result. `accept: none` / `NO_ACCEPT` on an edit task means it is unverified: read the diff. For other edit tasks, read the diff (`agw show <run> <task> --diff`) only if the area is risky: security, data migrations, concurrency, public API, or deleted files.
+- `[partial]`: no check failed, but the worker says something is left. Read its `report:`, `concerns:` and `blocked:` lines; if the open item is outside the task, accept the result as you would an `[ok]` one.
 - `[failed]`, `[error]`, `[timeout]`, or any `flags:` line: investigate before acting, with `agw show <run> <task>` (details), `--log` (acceptance output, plus setup and agy stderr) and `--diff`.
 - Read tasks: the `findings` are the answer. Spot-check one or two concrete claims (open the cited file:line) before relying on them.
 - `OUT_OF_SCOPE_WRITE`, `SUSPICIOUS_COMMAND`, `MAIN_TREE_CHANGED`: check what changed outside the worktree (`git status`, plus the listed paths) and tell the user.
@@ -119,7 +120,7 @@ For each good edit task, run `agw apply <run> <task>`. This applies the patch to
 
 ## 6. Retry or take over
 For a failed task, find the cause: missing context, an ambiguous step, a wrong acceptance command, or a task that is too hard. If a better brief would fix it, rerun only that task with the fix, the same `id`, and `"attempt": <previous attempt + 1>`. Fix the brief; don't just repeat it. agw refuses attempts beyond its retry limit. After that, or when the task is harder than expected, do it yourself (the worker's attempt is on its branch, shown in the summary) or report back to the user.
-Error kinds: `quota` (the engine's quota or rate limit; tell the user, don't retry right away), `auth` (the user must log in: run `agy`, or `codex login`), `model` (bad model name), `timeout` (split the task, or set a larger `timeout_seconds`).
+Error kinds: `quota` (the engine's quota or rate limit; tell the user, don't retry right away), `auth` (the user must log in: run `agy`, or `codex login`), `model` (bad model name), `timeout` (split the task, or set a larger `timeout_seconds`: on the task, at the top level of the tasks file for all tasks, or in `.agw.toml`). `max_parallel` goes in `.agw.toml` or `agw run --parallel N`, not in the tasks file; `agw run --check` validates a tasks file without running it.
 
 ## 7. Finish
 After integrating a run, run `agw clean <run>` (it removes that run's branches and records). Report to the user: what the workers did, what you verified, what you applied, and anything flagged.

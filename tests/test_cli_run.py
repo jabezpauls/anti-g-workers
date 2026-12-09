@@ -104,7 +104,7 @@ def test_run_reads_tasks_from_a_file(cli_env, capsys, tmp_path) -> None:
 def test_run_exit_one_when_a_task_fails(cli_env, capsys) -> None:
     cli_env.set_scenarios(default={"structured_output": dict(READ_REPORT, status="partial")})
     code, out, _ = do_run(cli_env, capsys, READ)
-    assert code == 1 and "[failed] look" in out
+    assert code == 1 and "[partial] look" in out
 
 
 def test_run_progress_goes_to_stderr(cli_env, capsys) -> None:
@@ -356,18 +356,18 @@ def test_clean_refuses_a_running_run(ran, capsys) -> None:
 
 # ---- config / doctor ------------------------------------------------------------------------------------------------
 
-def test_config_prints_twenty_lines(cli_env, capsys) -> None:
+def test_config_prints_one_line_per_key(cli_env, capsys) -> None:
     assert cli_env.call("config") == 0
     out = out_err(capsys)[0]
     lines = out.splitlines()
-    assert len(lines) == 20 and lines[0].startswith("model = ") and lines[0].endswith("# default")
+    assert len(lines) == 21 and lines[0].startswith("model = ") and lines[0].endswith("# default")
     assert any(line.startswith("agy_path = ") and str(cli_env.config_path) in line for line in lines)
 
 
 def test_config_invalid_and_outside_repo(cli_env, capsys, monkeypatch, tmp_path) -> None:
     monkeypatch.chdir(tmp_path)
     assert cli_env.call("config") == 0
-    assert len(out_err(capsys)[0].splitlines()) == 20
+    assert len(out_err(capsys)[0].splitlines()) == 21
     cli_env.config_path.write_text("bogus = 1\n", encoding="utf-8")
     assert cli_env.call("config") == 2
     assert "bogus: unknown key" in out_err(capsys)[1]

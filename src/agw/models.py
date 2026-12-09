@@ -17,7 +17,7 @@ MODES = ("read", "edit")
 TIERS = ("light", "standard", "heavy", "max")          # how hard a task is; agw.routing maps it to a model
 EFFORTS = ("low", "medium", "high", "xhigh", "max", "ultra")
 ENGINES = ("agy", "codex")             # who runs a task: Antigravity (Gemini) or the Codex CLI
-TASK_STATUSES = ("ok", "failed", "error", "timeout", "skipped")
+TASK_STATUSES = ("ok", "partial", "failed", "error", "timeout", "skipped")
 REPORT_STATUSES = ("done", "partial", "blocked")      # Report.status may also be "missing"
 OUTCOME_KINDS = ("ok", "timeout", "interrupted", "quota", "auth", "model", "error")
 
@@ -105,6 +105,7 @@ class Config:
     accept: list[str] = field(default_factory=list)
     accept_timeout_seconds: int = 600
     setup: list[str] = field(default_factory=list)
+    link: list[str] = field(default_factory=list)    # repo paths symlinked from the main checkout into worktrees
     deny_write: list[str] = field(default_factory=lambda: ["~/.ssh", "~/.gnupg", "~/.aws"])
     agy_path: list[str] = field(default_factory=lambda: ["agy"])
     worktree_dir: str = ""
@@ -230,6 +231,7 @@ class TaskResult:
     engine: str = "agy"
     effort: str = ""
     tier: str = ""
+    exit_code: int | None = None             # the worker process's last exit code (None: never started)
 
 
 @dataclass

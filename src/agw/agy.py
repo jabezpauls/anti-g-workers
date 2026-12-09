@@ -377,14 +377,17 @@ def classify(outcome: AgyOutcome, stderr_text: str, hard_killed: bool = False, c
 
     if outcome.exit_code == 0 and outcome.status == "SUCCESS":
         return "ok"
-    if (hard_killed or outcome.exit_code == 3 or outcome.finished_reason == "print_timeout"
-            or err_reason == "print_timeout"):
+    if hard_killed or outcome.finished_reason == "print_timeout" or err_reason == "print_timeout":
+        return "timeout"
+    quota = err_status == "RESOURCE_EXHAUSTED" or _QUOTA_RE.search(text)
+    auth = err_status in ("UNAUTHENTICATED", "PERMISSION_DENIED") or _AUTH_RE.search(text)
+    if outcome.exit_code == 3 and not (quota or auth):      # agy's timeout code, but it also exits 3 on a 429
         return "timeout"
     if outcome.error.strip().lower() == "interrupted" or cancelled:
         return "interrupted"
-    if err_status == "RESOURCE_EXHAUSTED" or _QUOTA_RE.search(text):
+    if quota:
         return "quota"
-    if err_status in ("UNAUTHENTICATED", "PERMISSION_DENIED") or _AUTH_RE.search(text):
+    if auth:
         return "auth"
     if "invalid model selection" in text.lower():
         return "model"

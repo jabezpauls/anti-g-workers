@@ -23,13 +23,13 @@ from agw import __version__, runner
 from agw.agy import check_available, live_check, parse_stream
 from agw.config import (PROJECT_CONFIG_NAME, ConfigError, default_worktree_dir, load_config, render_config,
                         user_config_path, worktree_dir_problem)
-from agw import codex, live
+from agw import codex, live, registry
 from agw.routing import check_routes, render_tiers
 from agw.accounts import ISOLATE_BIN, Account, Router
 from agw.gitops import GitError, RepoInfo, apply_patch, repo_info
 from agw.models import (EXIT_ENV, EXIT_INTERRUPTED, EXIT_OK, EXIT_TASKS_FAILED, EXIT_USAGE, Config, task_result_from_dict,
                         to_jsonable)
-from agw.summary import render_events, render_runs_list, render_summary, render_task_detail
+from agw.summary import fmt_duration, render_events, render_runs_list, render_summary, render_task_detail
 from agw.tasks import TaskFileError, check_attempts, load_taskset
 from agw.verify import path_within
 
@@ -116,6 +116,8 @@ def _resolve_run(repo: RepoInfo, run: str) -> str:
 def _task_dir(repo: RepoInfo, run_id: str, task: str) -> str:
     run_dir = runner.runs_root(repo) / run_id
     if not _TASK_NAME_RE.fullmatch(task) or not (run_dir / task).is_dir():
+        if any(row["id"] == task for row in live.task_states(run_dir, True)):
+            raise _fail(f"task '{task}' in run {run_id} has not started", EXIT_USAGE)
         raise _fail(f"unknown task '{task}' in run {run_id}", EXIT_USAGE)
     return str(run_dir / task)
 
@@ -210,7 +212,8 @@ def _refuse_in_codex_sandbox() -> None:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    _refuse_in_codex_sandbox()
+    if not args.check:
+        _refuse_in_codex_sandbox()
     repo = _repo(require_commits=True)
     config = _config(repo, {"max_parallel": args.parallel, "engine": args.engine})
     if args.model == "":
@@ -219,6 +222,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     problems = check_attempts(taskset, config.retry_limit) + check_routes(taskset, config, args.model)
     if problems:
         raise _fail("\n".join(problems), EXIT_USAGE)
+    if args.check:
+        _emit(f"ok: {len(taskset.tasks)} task(s), nothing was run\n")
+        return EXIT_OK
     engines = {task.engine or config.engine for task in taskset.tasks}
     checks = [(check_available, config.agy_path, "agy"), (codex.check_available, config.codex_path, "codex")]
     for check, path, engine in checks:
@@ -373,22 +379,42 @@ def _live_runs(repo: RepoInfo, include_latest: bool) -> list[str]:
     return alive or (names[:1] if include_latest else [])
 
 
+def _ps_repos() -> list[tuple[str, RepoInfo]]:
+    """(label, repo) pairs for `ps`: this repository, or outside one every project agw has seen."""
+    try:
+        return [("", repo_info(os.getcwd()))]
+    except (GitError, OSError):
+        found: dict[str, tuple[str, RepoInfo]] = {}
+        for root in registry.repos().values():
+            try:
+                repo = repo_info(root)
+            except (GitError, OSError):
+                continue
+            found.setdefault(str(runner.runs_root(repo)), (os.path.basename(root), repo))
+        return list(found.values())
+
+
 def cmd_ps(args: argparse.Namespace) -> int:
-    repo = _repo()
-    lines: list[str] = []
+    table: list[tuple[str, ...]] = []
     all_rows: list[dict] = []
-    for run_id in _live_runs(repo, include_latest=args.all):
-        run_dir = runner.runs_root(repo) / run_id
-        rows = live.task_states(run_dir, _run_alive(repo, run_id))
-        all_rows.extend(rows)
-        for r in rows:
-            idle = live.fmt_idle(r["idle"])
-            last = r["last"] if r["state"] == "running" else ""
-            lines.append(f"{run_id}  {r['id']:<22} {r['state']:<9} {idle:>5}  {last}".rstrip())
+    for project, repo in _ps_repos():
+        for run_id in _live_runs(repo, include_latest=args.all):
+            rows = live.task_states(runner.runs_root(repo) / run_id, _run_alive(repo, run_id))
+            all_rows.extend(rows)
+            for r in rows:
+                elapsed = "" if r["elapsed"] is None else fmt_duration(r["elapsed"])
+                last = r["last"] if r["state"] == "running" else ""
+                table.append((run_id, r["id"], r["state"], elapsed, live.fmt_idle(r["idle"]),
+                              f"{project}: {last}" if project else last))
     if args.line:
         _emit(live.status_line(all_rows) + ("\n" if all_rows else ""))
         return EXIT_OK
-    _emit("\n".join(lines) + "\n" if lines else "no workers running\n")
+    if not table:
+        _emit("no workers running\n")
+        return EXIT_OK
+    table.insert(0, ("RUN", "TASK", "STATE", "ELAPSED", "IDLE", "LAST"))
+    _emit("".join(f"{run:<20}  {task:<22} {state:<9} {elapsed:>7} {idle:>5}  {last}".rstrip() + "\n"
+                  for run, task, state, elapsed, idle, last in table))
     return EXIT_OK
 
 
@@ -759,6 +785,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", help="model for tasks that do not set one (overrides the config)")
     p.add_argument("--parallel", type=int, metavar="N", help="maximum parallel workers, 1-8 (overrides the config)")
     p.add_argument("--engine", choices=("agy", "codex"), help="engine for tasks that do not set one (overrides the config)")
+    p.add_argument("--check", action="store_true", help="validate the tasks file and config, then exit")
     p.add_argument("--progress", action="store_true", help="print one line per task start/finish to stderr")
     p.set_defaults(func=cmd_run)
 

@@ -162,6 +162,19 @@ def test_empty_worktree_dir_means_default(isolated):
     assert cfg.sources["worktree_dir"] == str(isolated)
 
 
+def test_default_worktree_dir_is_on_disk_in_the_user_cache(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    if os.name != "nt":
+        assert default_worktree_dir() == os.path.realpath(str(tmp_path)) + "/cache/agw/worktrees"
+
+
+@pytest.mark.parametrize("entry", ["/etc", "../x", ".", "", ".git/hooks", "a/../.."])
+def test_link_must_stay_inside_the_repository(entry):
+    with pytest.raises(ConfigError):
+        load_config(None, {"link": [entry]})
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows keeps the temp dir default")
 def test_default_worktree_dir_shape(monkeypatch, tmp_path):
     monkeypatch.setattr(cfgmod.tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(cfgmod.getpass, "getuser", lambda: "alice")
@@ -237,7 +250,7 @@ def test_render_config(isolated, tmp_path):
     text = render_config(cfg)
     assert text.endswith("\n")
     lines = text.splitlines()
-    assert len(lines) == 20
+    assert len(lines) == 21
     assert [ln.split(" = ", 1)[0] for ln in lines] == list(CONFIG_KEYS)
     by_key = {ln.split(" = ", 1)[0]: ln for ln in lines}
     assert by_key["model"] == f'model = "m1"  # {isolated}'

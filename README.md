@@ -95,7 +95,7 @@ Claude writes tasks JSON ---> agw run (background)
 Claude: verify by tiers --> agw show --> agw apply --> run tests --> agw clean
 ```
 
-- Every worker runs in its own git worktree, created outside your repository under `<system temp>/agw-<user>/` (configurable with `worktree_dir`). Worktrees hold only tracked files, from the base commit (`HEAD`): uncommitted edits are invisible unless `snapshot_dirty` is set.
+- Every worker runs in its own git worktree, created outside your repository under `~/.cache/agw/worktrees/` (configurable with `worktree_dir`). Worktrees hold only tracked files (plus any `link` paths), from the base commit (`HEAD`): uncommitted edits are invisible unless `snapshot_dirty` is set.
 - For edit tasks, the result is committed on the branch `agw/<run>/<task>` and saved as `diff.patch`. The worktree is removed as soon as the task finishes; the branch survives.
 - Read tasks run in a detached worktree. Any changes a read worker makes are discarded and flagged. Cache artifacts (`__pycache__/`, `*.pyc`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`) are excluded from patches and ignored for `READ_MODE_CHANGES` and `SCOPE_VIOLATION`.
 - `agw apply RUN TASK` applies the task's patch to your working tree (`git apply`, falling back to `git apply --3way`) and does not commit. It prints `(1 file)` or `(N files)`.
@@ -110,7 +110,7 @@ The plugin puts `agw` on the Bash tool's PATH while it is enabled. You can also 
 | command | purpose |
 |---|---|
 | `agw --version` | print `agw 0.1.0` |
-| `agw run [TASKS] [--model M] [--parallel N] [--progress]` | run a tasks file (`TASKS` is a path or `-` for stdin; default `-`) and print the compact summary. `--parallel` is 1-8. `--progress` prints one line per task start and finish on stderr. |
+| `agw run [TASKS] [--model M] [--parallel N] [--progress] [--check]` | run a tasks file (`TASKS` is a path or `-` for stdin; default `-`) and print the compact summary. `--parallel` is 1-8. `--progress` prints one line per task start and finish on stderr. `--check` validates the tasks file and config and runs nothing. |
 | `agw show [RUN [TASK] [--diff\|--log\|--brief\|--events\|--report]]` | with no arguments, list the 20 newest runs; with `RUN`, print its summary; with `RUN TASK`, print full task detail or one of the artifacts. `--log` prints the acceptance log, plus setup.log under `== setup ==` and the tail of agy stderr under `== agy stderr ==`, when present |
 | `agw apply RUN TASK` | apply an edit task's patch to the working tree without committing |
 | `agw clean [RUN] [--all] [--force]` | with no arguments, mark dead runs abandoned and remove stale worktrees; with `RUN` or `--all`, also remove the run's branches and records. Liveness is the pid plus the process start time; `--force` removes runs that look alive (and warns) |
@@ -133,7 +133,7 @@ Exit codes of `agw run`:
 
 ### Reading the summary
 
-Each task prints `[status] id mode "title" duration attempt a/max`, followed by the diff size and branch, the acceptance result, the commands the worker ran, any `flags:` and the worker's report. Statuses are `ok`, `failed`, `error`, `timeout` and `skipped`. Flags to look at first:
+Each task prints `[status] id mode "title" duration attempt a/max`, followed by the diff size and branch, the acceptance result, the commands the worker ran, any `flags:` and the worker's report. Statuses are `ok`, `partial` (no check failed, but the worker reported open items: see its `report:`, `concerns:` and `blocked:` lines), `failed`, `error`, `timeout` and `skipped`. Flags to look at first:
 
 | flag | meaning |
 |---|---|
@@ -153,7 +153,7 @@ Informational flags: `NO_CHANGES`, `LARGE_DIFF`, `DELETED_FILES`, `DIRTY_BASE`, 
 
 `agw run` reads UTF-8 JSON. Every validation error is reported at once as `<json path>: <message>`, and unknown keys are errors.
 
-Top-level keys: `tasks` (required, 1 to 20 items), `version` (optional, must be `1`), `base` (git ref to start from, default `HEAD`), `snapshot_dirty` (default `false`; if true, workers start from a snapshot of uncommitted changes to tracked files, never untracked files; requires `base` `HEAD`; if `git stash create` fails the run exits 2 instead of silently falling back to `HEAD`) and `context` (shared paragraphs prepended to every task).
+Top-level keys: `tasks` (required, 1 to 20 items), `version` (optional, must be `1`), `base` (git ref to start from, default `HEAD`), `snapshot_dirty` (default `false`; if true, workers start from a snapshot of uncommitted changes to tracked files, never untracked files; requires `base` `HEAD`; if `git stash create` fails the run exits 2 instead of silently falling back to `HEAD`) `context` (shared paragraphs prepended to every task) and `timeout_seconds` (default for tasks that set none). `max_parallel` is not a tasks-file key: use `--parallel` or config.
 
 Task fields:
 
@@ -307,6 +307,7 @@ A missing file is fine. The environment variable `AGW_AGY`, if set, replaces `ag
 | `accept` | list of strings | `[]` | default acceptance commands for edit tasks without `accept` |
 | `accept_timeout_seconds` | int | `600` | 10-7200; per acceptance command |
 | `setup` | list of strings | `[]` | shell commands run in each new worktree before the worker starts |
+| `link` | list of strings | `[]` | paths in the main checkout (`.venv`, `node_modules`, model weights) symlinked into each worktree before `setup`. They are shared, not copied: a worker that writes there changes your checkout |
 | `deny_write` | list of strings | `["~/.ssh", "~/.gnupg", "~/.aws"]` | extra paths that file tools may not write (`~` expanded; relative paths resolve against the directory of the config file that set them); added to the built-in deny of the main root and your other checkouts |
 | `accounts` | tables | `{}` | `[accounts.NAME]` with optional `home`; at least two enable routing |
 | `quota_floor` | int | `5` | 0-50 |
@@ -318,7 +319,7 @@ A missing file is fine. The environment variable `AGW_AGY`, if set, replaces `ag
 | `codex_network` | bool | `false` | network inside the Codex edit sandbox |
 | `tiers` | tables | `{}` | `[tiers.agy]` / `[tiers.codex]` overrides |
 | `agy_path` | string or list of strings | `"agy"` | executable, or argv prefix |
-| `worktree_dir` | string | `""` | `""` means `<system temp dir>/agw-<user>`; `~` expanded; a relative path resolves against the directory of the config file that set it. Created with mode 0700 and checked (see the safety model) |
+| `worktree_dir` | string | `""` | `""` means `$XDG_CACHE_HOME/agw/worktrees`, else `~/.cache/agw/worktrees` (Windows: `<system temp dir>/agw-<user>`); `~` expanded; a relative path resolves against the directory of the config file that set it. Created with mode 0700 and checked (see the safety model) |
 
 Setup and acceptance commands run through the shell in the worktree and get the extra environment variables `AGW_MAIN_ROOT`, `AGW_WORKTREE`, `AGW_RUN_ID` and `AGW_TASK_ID`.
 
@@ -355,7 +356,7 @@ Where it costs: each worker uses roughly 15-50k Gemini input tokens even for tin
 - **Auth failure (exit 3)**: run `agy` and log in again, then rerun.
 - **Quota or rate limit**: the failing task is an error and the unstarted tasks are `skipped`. Wait, then rerun the affected tasks. The quota and auth error shapes are matched heuristically because they could not be triggered during testing.
 - **Timeouts**: split the task, or set a larger `timeout_seconds` on the task or in config. Edit changes from a timed-out worker are still committed to its branch for inspection.
-- **Missing dependencies in worktrees** (`node_modules`, `.venv`, and so on): worktrees contain only tracked files, so acceptance commands fail with "command not found" or import errors. Use `setup` in config to symlink or install them, for example the `.agw.toml` shown above, or have acceptance commands use the main tree's tools through `$AGW_MAIN_ROOT`, e.g. `"$AGW_MAIN_ROOT/.venv/bin/python" -m pytest -q tests/test_x.py`.
+- **Missing dependencies in worktrees** (`node_modules`, `.venv`, and so on): worktrees contain only tracked files, so acceptance commands fail with "command not found" or import errors. List them in `link`, or use `setup` in config to install them, for example the `.agw.toml` shown above, or have acceptance commands use the main tree's tools through `$AGW_MAIN_ROOT`, e.g. `"$AGW_MAIN_ROOT/.venv/bin/python" -m pytest -q tests/test_x.py`.
 - **Worker does not see my uncommitted edits**: workers start from the base commit. Commit first, or set `"snapshot_dirty": true` in the tasks file (tracked files only).
 - **`agw run` exits 2, or `agw doctor` fails the `worktree_dir` check**: the directory must be a real directory owned by you with mode 0700 (no group or other bits, not a symlink). Fix the permissions or choose another `worktree_dir`.
 - **Stale worktrees or branches**: `agw clean` removes worktrees of dead runs; `agw clean <run>` or `agw clean --all` also removes branches `agw/<run>/*` and run records. A run that looks alive but is stuck can be removed with `--force`.

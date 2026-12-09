@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import threading
@@ -222,10 +223,38 @@ def test_timeout_is_reported_without_acceptance(agw_env: AgwEnv) -> None:
         "actions": [WRITE_APP]})
     result, repo, _ = go(agw_env, [edit_task(timeout_seconds=60, accept=["true"])])
     t = result.tasks[0]
-    assert (t.status, t.reason) == ("timeout", "worker timed out after 60s")
+    assert t.status == "timeout" and re.fullmatch(r"worker timed out after \d+s \(limit 60s\)", t.reason)
+    assert t.exit_code == 3
     assert not (runner.runs_root(repo) / result.run_id / "t1" / "accept.log").exists()
     assert t.accept == [] and t.branch      # partial work is still committed for inspection
     assert result.exit_code == EXIT_TASKS_FAILED
+
+
+def test_quota_with_agys_timeout_exit_code_is_not_a_timeout(agw_env: AgwEnv) -> None:
+    agw_env.set_scenarios(default={
+        "exit_code": 3, "result_status": "ERROR", "finished_reason": "error", "structured_output": None,
+        "error": "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 3h49m"})
+    result, _, _ = go(agw_env, [edit_task(timeout_seconds=3600)])
+    t = result.tasks[0]
+    assert t.status == "error" and t.reason.startswith("quota:") and t.exit_code == 3
+
+
+def test_linked_paths_reach_the_worktree_and_are_never_committed(agw_env: AgwEnv) -> None:
+    for rel in (".venv/bin/tool", "data/models/w.bin"):
+        path = agw_env.repo / rel
+        path.parent.mkdir(parents=True)
+        path.write_text("keep", encoding="utf-8")
+    (agw_env.repo / ".gitignore").write_text(".venv/\ndata/\n", encoding="utf-8")   # `.venv/` misses a symlink
+    run_git(["add", ".gitignore"], agw_env.repo)
+    run_git(["commit", "-q", "-m", "ignore"], agw_env.repo)
+    agw_env.set_scenarios(default={"actions": [WRITE_APP]})
+    result, _, _ = go(agw_env, [edit_task(accept=["test -f .venv/bin/tool && test -f data/models/w.bin"])],
+                      cfg={"link": [".venv", "data/models", "nope"]})
+    t = result.tasks[0]
+    assert t.status == "ok", (t.reason, t.accept)
+    assert [path for _letter, path in t.diff.files] == ["app.py"]
+    assert (agw_env.repo / ".venv/bin/tool").read_text(encoding="utf-8") == "keep"       # cleanup kept the originals
+    assert (agw_env.repo / "data/models/w.bin").read_text(encoding="utf-8") == "keep"
 
 
 # ---- 9 / 10. quota and auth ---------------------------------------------------------------------------------

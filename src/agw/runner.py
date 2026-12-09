@@ -150,7 +150,7 @@ def _child_env() -> dict[str, str]:
 
 def _counts_text(statuses: list[str]) -> str:
     parts = [f"{statuses.count('ok')} ok"]
-    for status in ("failed", "error", "timeout", "skipped"):
+    for status in ("partial", "failed", "error", "timeout", "skipped"):
         n = statuses.count(status)
         if n:
             parts.append(f"{n} {status}")
@@ -465,6 +465,22 @@ def _drop_untouched_branch(ctx: RunContext, branch: str) -> None:
         delete_branch(ctx.repo, branch)
 
 
+def _link_paths(ctx: RunContext, task: Task, wt: str) -> None:
+    """Symlink the configured paths of the main checkout (a .venv, model weights) into a new worktree."""
+    for rel in ctx.config.link:
+        source, target = os.path.join(ctx.repo.main_root, rel), os.path.join(wt, rel)
+        if os.path.lexists(target):
+            continue                         # tracked files win
+        if not os.path.exists(source):
+            _say(ctx, f"[agw] {task.id} link: {rel} is not in the main checkout")
+            continue
+        parent = os.path.dirname(target)
+        if not path_within(os.path.realpath(parent), wt):      # a tracked symlink must not lead outside
+            continue
+        os.makedirs(parent, exist_ok=True)
+        os.symlink(source, target)
+
+
 def _run_setup(ctx: RunContext, task: Task, wt: str, env: dict[str, str], task_dir: pathlib.Path) -> tuple[str, bool]:
     """Run the setup commands one by one. Returns (failure text or "", interrupted?)."""
     log_path = task_dir / "setup.log"
@@ -580,6 +596,11 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     env.update({"AGW_MAIN_ROOT": ctx.repo.main_root, "AGW_WORKTREE": wt, "AGW_RUN_ID": ctx.run_id,
                 "AGW_TASK_ID": task.id})
 
+    try:
+        _link_paths(ctx, task, wt)
+    except OSError as exc:
+        return "error", f"setup failed: link: {exc.strerror or exc} ({exc.filename})"
+
     setup_failure, interrupted = _run_setup(ctx, task, wt, env, task_dir)
     if interrupted:
         return "error", "interrupted: setup was stopped"
@@ -592,7 +613,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
 
     baseline = set(worktree_changes(wt, set()))
     accept = effective_accept(task, cfg)
-    brief = render_brief(task, ctx.taskset.context, wt, accept)
+    brief = render_brief(task, ctx.taskset.context, wt, accept, sandboxed=is_codex)
     _write_text(task_dir / "brief.md", brief)
 
     account: Account | None = None
@@ -649,10 +670,12 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
     res.worker_ran = True
     while True:
         steered: list[str] = []
+        turn_began = time.monotonic()
         exit_code, hard_killed, cancelled = run_agy(
             argv, brief, wt, events_path, stderr_path, hard_timeout, ctx.cancel, env,
             poll=inbox.poll, steered=steered if len(steers) < MAX_STEERS else None)
         outcome = parse(events_path, stderr_path, exit_code, hard_killed, cancelled)
+        turn_seconds, res.exit_code = time.monotonic() - turn_began, exit_code
         if steered:
             # The user redirected this worker: keep the interrupted segment as evidence, then resume its
             # conversation with the new instruction (or, if it never got far enough to have one, restart).
@@ -757,7 +780,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
 
     status, why = decide_status(
         mode=task.mode, not_started_reason="", setup_failure="", outcome=outcome, timeout_seconds=timeout,
-        report=report, changes=changes, accept=res.accept)
+        report=report, changes=changes, accept=res.accept, elapsed_seconds=turn_seconds)
     if accept_results is not None and ctx.cancel.is_set() and (
             len(accept_results) < len(accept) or accept_results[-1].tail[-1:] == ["(interrupted)"]):
         status, why = "error", "interrupted: acceptance checks were stopped"
