@@ -260,3 +260,14 @@ def test_check_attempts():
     ]
     assert check_attempts(ts, 3) == []
     assert len(check_attempts(ts, 0)) == 2
+
+
+def test_top_level_timeout_is_the_default_for_tasks() -> None:
+    ts = parse_taskset({"timeout_seconds": 3600, "tasks": [
+        {"id": "a", "goal": "g"}, {"id": "b", "goal": "g", "timeout_seconds": 90}]})
+    assert [t.timeout_seconds for t in ts.tasks] == [3600, 90]
+
+
+def test_max_parallel_error_says_where_it_goes() -> None:
+    with pytest.raises(TaskFileError, match="--parallel"):
+        parse_taskset({"max_parallel": 4, "tasks": [{"id": "a", "goal": "g"}]})

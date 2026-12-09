@@ -120,7 +120,7 @@ For each good edit task, run `agw apply <run> <task>`. This applies the patch to
 
 ## 6. Retry or take over
 For a failed task, find the cause: missing context, an ambiguous step, a wrong acceptance command, or a task that is too hard. If a better brief would fix it, rerun only that task with the fix, the same `id`, and `"attempt": <previous attempt + 1>`. Fix the brief; don't just repeat it. agw refuses attempts beyond its retry limit. After that, or when the task is harder than expected, do it yourself (the worker's attempt is on its branch, shown in the summary) or report back to the user.
-Error kinds: `quota` (the engine's quota or rate limit; tell the user, don't retry right away), `auth` (the user must log in: run `agy`, or `codex login`), `model` (bad model name), `timeout` (split the task, or set a larger `timeout_seconds`).
+Error kinds: `quota` (the engine's quota or rate limit; tell the user, don't retry right away), `auth` (the user must log in: run `agy`, or `codex login`), `model` (bad model name), `timeout` (split the task, or set a larger `timeout_seconds`: on the task, at the top level of the tasks file for all tasks, or in `.agw.toml`). `max_parallel` goes in `.agw.toml` or `agw run --parallel N`, not in the tasks file; `agw run --check` validates a tasks file without running it.
 
 ## 7. Finish
 After integrating a run, run `agw clean <run>` (it removes that run's branches and records). Report to the user: what the workers did, what you verified, what you applied, and anything flagged.

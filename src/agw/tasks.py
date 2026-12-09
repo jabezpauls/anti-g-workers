@@ -12,7 +12,8 @@ MAX_TITLE_CHARS = 80
 _ID_PATTERN = "^[a-z0-9][a-z0-9-]{0,39}$"
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 
-_TOP_KEYS = ("version", "base", "snapshot_dirty", "context", "tasks")
+_TOP_KEYS = ("version", "base", "snapshot_dirty", "context", "tasks", "timeout_seconds")
+_CONFIG_ONLY = {"max_parallel": "use `agw run --parallel N` or set it in .agw.toml"}
 _TASK_KEYS = ("id", "mode", "title", "goal", "context", "files", "steps", "scope", "constraints",
               "accept", "report", "model", "timeout_seconds", "attempt", "engine",
               "tier", "effort")
@@ -50,7 +51,7 @@ def _check_task(index: int, raw: object, seen_ids: set[str], errors: list[str]) 
     for key, value in raw.items():
         where = f"{path}.{key}"
         if key not in _TASK_KEYS:
-            errors.append(f"{where}: unknown key")
+            errors.append(f"{where}: unknown key" + (f"; {_CONFIG_ONLY[key]}" if key in _CONFIG_ONLY else ""))
         elif key == "id":
             if not isinstance(value, str):
                 errors.append(f"{where}: must be a string")
@@ -127,10 +128,16 @@ def parse_taskset(data: object) -> TaskSet:
     context: list[str] = []
     tasks: list[Task] = []
     seen_ids: set[str] = set()
+    default_timeout: int | None = None
 
     for key, value in data.items():
         if key not in _TOP_KEYS:
-            errors.append(f"{key}: unknown key")
+            errors.append(f"{key}: unknown key" + (f"; {_CONFIG_ONLY[key]}" if key in _CONFIG_ONLY else ""))
+        elif key == "timeout_seconds":
+            if _is_int(value) and 60 <= value <= 7200:
+                default_timeout = value
+            else:
+                errors.append("timeout_seconds: must be an integer between 60 and 7200")
         elif key == "version":
             if not (_is_int(value) and value == 1):
                 errors.append("version: must be 1")
@@ -163,6 +170,8 @@ def parse_taskset(data: object) -> TaskSet:
         errors.append('(root): snapshot_dirty requires base "HEAD"')
     if errors:
         raise TaskFileError(errors)
+    for task in tasks:
+        task.timeout_seconds = task.timeout_seconds or default_timeout
     return TaskSet(tasks=tasks, base=base, snapshot_dirty=snapshot_dirty, context=context)
 
 

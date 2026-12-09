@@ -1,6 +1,7 @@
 """Live view and control: inbox, event formatting, task states, the watch follower and the end-to-end steer."""
 from __future__ import annotations
 
+import shutil
 import json
 import os
 import pathlib
@@ -246,3 +247,30 @@ def test_cli_watch_once_prints_the_history_of_a_finished_run(agw_env: AgwEnv, ca
     assert cli.main(["watch", "last", "--once"]) == 0
     out = capsys.readouterr().out
     assert "start" in out and "turn" in out
+
+
+def test_cli_ps_has_a_header_elapsed_time_and_works_outside_a_repo(agw_env: AgwEnv, capsys, monkeypatch) -> None:
+    from agw import cli
+    repo, config = setup(agw_env)
+    result = runner.execute_run(TaskSet(tasks=[read_task()]), config, repo, retry_delay=0)
+    capsys.readouterr()
+    for where in (agw_env.repo, agw_env.outside):
+        monkeypatch.chdir(where)
+        assert cli.main(["ps", "--all"]) == 0
+        header, row = capsys.readouterr().out.splitlines()
+        assert header.split() == ["RUN", "TASK", "STATE", "ELAPSED", "IDLE", "LAST"]
+        assert row.split()[:3] == [result.run_id, "r1", "ok"] and row.split()[3].endswith("s")
+
+
+def test_cli_run_check_and_pending_task(agw_env: AgwEnv, capsys) -> None:
+    from agw import cli
+    repo, config = setup(agw_env)
+    path = agw_env.root / "tasks.json"
+    path.write_text('{"tasks":[{"id":"r1","goal":"g"}]}', encoding="utf-8")
+    assert cli.main(["run", str(path), "--check"]) == 0
+    assert "nothing was run" in capsys.readouterr().out and agw_env.calls() == []
+    result = runner.execute_run(TaskSet(tasks=[read_task()]), config, repo, retry_delay=0)
+    shutil.rmtree(runner.runs_root(repo) / result.run_id / "r1")
+    capsys.readouterr()
+    assert cli.main(["show", result.run_id, "r1"]) == 2
+    assert "has not started" in capsys.readouterr().err

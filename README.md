@@ -110,7 +110,7 @@ The plugin puts `agw` on the Bash tool's PATH while it is enabled. You can also 
 | command | purpose |
 |---|---|
 | `agw --version` | print `agw 0.1.0` |
-| `agw run [TASKS] [--model M] [--parallel N] [--progress]` | run a tasks file (`TASKS` is a path or `-` for stdin; default `-`) and print the compact summary. `--parallel` is 1-8. `--progress` prints one line per task start and finish on stderr. |
+| `agw run [TASKS] [--model M] [--parallel N] [--progress] [--check]` | run a tasks file (`TASKS` is a path or `-` for stdin; default `-`) and print the compact summary. `--parallel` is 1-8. `--progress` prints one line per task start and finish on stderr. `--check` validates the tasks file and config and runs nothing. |
 | `agw show [RUN [TASK] [--diff\|--log\|--brief\|--events\|--report]]` | with no arguments, list the 20 newest runs; with `RUN`, print its summary; with `RUN TASK`, print full task detail or one of the artifacts. `--log` prints the acceptance log, plus setup.log under `== setup ==` and the tail of agy stderr under `== agy stderr ==`, when present |
 | `agw apply RUN TASK` | apply an edit task's patch to the working tree without committing |
 | `agw clean [RUN] [--all] [--force]` | with no arguments, mark dead runs abandoned and remove stale worktrees; with `RUN` or `--all`, also remove the run's branches and records. Liveness is the pid plus the process start time; `--force` removes runs that look alive (and warns) |
@@ -153,7 +153,7 @@ Informational flags: `NO_CHANGES`, `LARGE_DIFF`, `DELETED_FILES`, `DIRTY_BASE`, 
 
 `agw run` reads UTF-8 JSON. Every validation error is reported at once as `<json path>: <message>`, and unknown keys are errors.
 
-Top-level keys: `tasks` (required, 1 to 20 items), `version` (optional, must be `1`), `base` (git ref to start from, default `HEAD`), `snapshot_dirty` (default `false`; if true, workers start from a snapshot of uncommitted changes to tracked files, never untracked files; requires `base` `HEAD`; if `git stash create` fails the run exits 2 instead of silently falling back to `HEAD`) and `context` (shared paragraphs prepended to every task).
+Top-level keys: `tasks` (required, 1 to 20 items), `version` (optional, must be `1`), `base` (git ref to start from, default `HEAD`), `snapshot_dirty` (default `false`; if true, workers start from a snapshot of uncommitted changes to tracked files, never untracked files; requires `base` `HEAD`; if `git stash create` fails the run exits 2 instead of silently falling back to `HEAD`) `context` (shared paragraphs prepended to every task) and `timeout_seconds` (default for tasks that set none). `max_parallel` is not a tasks-file key: use `--parallel` or config.
 
 Task fields:
 
