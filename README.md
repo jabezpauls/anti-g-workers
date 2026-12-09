@@ -211,7 +211,7 @@ AGW_TASKS
 
 Tasks in one run execute in parallel, so they must be independent. Put dependent work in a later run.
 
-## Watching and steering workers (fork addition)
+## Watching and steering workers
 
 Workers are visible while they run, and you can change course without waiting for the summary.
 
@@ -227,7 +227,7 @@ How a redirect works (verified against agy 1.5.24): a message sent to a worker t
 
 The app (below) shows the same things in a window. Inside Claude Code: `/ag-workers:watch` prints the current state; `! agw watch last` streams the feed into the session; the delegate skill tells you the commands as soon as a run starts and can follow a run with the Monitor tool.
 
-## Two or more Google accounts (fork addition)
+## Two or more Google accounts
 
 Workers can be routed across several Antigravity logins, so when one account's quota runs out the task moves to another.
 
@@ -247,7 +247,7 @@ home = "~/.agy-accounts/b" # an isolated login, created by `agw accounts login b
 - **Isolation:** `bin/agw-isolate` runs agy with its own `HOME`, its own D-Bus session and its own private keyring under the account's folder (agy keeps its login in the desktop keyring, not in `HOME`, so a different `HOME` alone does not separate accounts; this was verified). Your main login is invisible there and a login there never touches it. git, docker and caches still use your real ones. Needs `dbus-run-session`, `gnome-keyring-daemon` and bash.
 - **What agw never does:** it only launches the official `agy`, never reads or copies a credential or token, and never talks to a Google API. You sign each account in yourself. Whether Google's terms allow rotating between accounts to extend usage is your call to make; agw does not hide anything from Google.
 
-## The app (fork addition)
+## The app
 
 Type `agw` in a terminal (or `agw ui`) and the app opens in its own window: a local server on `http://127.0.0.1:7777` plus a Chromium `--app` window (your default browser if there is none). `agw ui --install` adds it to the Linux app menu.
 
@@ -262,7 +262,7 @@ Projects appear once they have had a run with this version, or when you open `ag
 
 **Security.** The app can start agents and change your working tree, so: it listens on 127.0.0.1 only and checks the `Host` and `Origin` headers; every API call needs a secret token kept in a 0600 file; the window URL carries a single-use ticket, not the token; the page loads nothing from the internet and renders agent output as text only. The page cannot pass shell commands: a project's own `setup` and `accept` still run, as on the command line. Anyone who can run programs as your user already has that token.
 
-## Codex workers (fork addition)
+## Codex workers
 
 A task can run on the official Codex CLI (`codex exec`) instead of agy: `"engine": "codex"`, `agw run --engine codex`, or `engine = "codex"` in the config. Verified against codex-cli 0.174.0; sign in with `codex login` first. Worktrees, scope checks, acceptance commands, `ps`/`watch`/`dash`/`say`/`stop`, `show` and `apply` work the same.
 
@@ -282,9 +282,9 @@ A task can run on the official Codex CLI (`codex exec`) instead of agy: `"engine
 
 Override single entries with `[tiers.agy]` / `[tiers.codex]` (`"model"`, or for Codex `"model@effort"`). Model order of precedence: task `model`, `--model` (default engine only), tier, configured default.
 
-### Codex as the planner
+### Running agw from inside Codex
 
-Codex can also drive agw, with the skill and rule in `user-setup/codex/`. agw needs network, so Codex has to run it outside its sandbox and asks you to approve; inside the sandbox `agw run` and `agw accounts` exit 3 and say so.
+agw needs the network, so from a Codex session it has to run outside Codex's sandbox (Codex asks you to approve). Inside the sandbox `agw run` and `agw accounts` exit 3 and say so.
 
 ## Configuration
 
