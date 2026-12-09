@@ -208,6 +208,51 @@ def test_suspicious_false(cmd: str) -> None:
     assert not is_suspicious_command(cmd, WT, TEMP)
 
 
+@pytest.mark.parametrize("cmd", [
+    "ls -la /usr/lib 2>&1",
+    "/usr/bin/bash -lc 'pytest -q > out.txt'",
+    "/usr/bin/bash -lc 'cat /etc/hosts 2>/dev/null'",
+    "git -C /other status --short",
+    "git -C /other log --oneline -3 2>&1 | head",
+    "cp /home/u/main/model.bin models/model.bin",
+    "cat > tests/test_x.py <<'EOF'\nrm -rf /etc\nassert a > '/home/u'\nEOF\npytest -q",
+    "f=$(mktemp) && cat > \"$f\" <<EOF\nprint('/etc')\nEOF\npython3 $f",
+    "grep -n '>' /etc/hosts",
+    "echo 'git push' > notes.txt",
+    "find /usr/lib -name '*.so' > libs.txt",
+    "ls /opt/x # > /etc/passwd",
+    "git tag --list 'v2.*'",
+    "git remote -v | head",
+    "git branch --show-current",
+    "git config --get user.name",
+    "git worktree list; git stash list",
+])
+def test_reads_outside_the_worktree_are_not_suspicious(cmd: str) -> None:
+    assert not is_suspicious_command(cmd, WT, TEMP)
+
+
+@pytest.mark.parametrize("cmd", [
+    "/usr/bin/bash -lc 'echo x > /etc/passwd'",
+    "bash <<EOF\nrm -rf /etc/x\nEOF",
+    "cd /home/u/main && rm -rf build",
+    "mv /home/u/main/a.txt a.txt",
+    "cp -t /etc a b",
+    "pytest -q &> /home/u/log",
+    "FOO=1 sudo -u bob rm /etc/x",
+    "ls /home/u/main | xargs rm",
+    "find /home/u/main -name '*.pyc' -delete",
+    "echo \"$(rm /etc/x)\"",
+    "env git -C /other -c a=b push",
+    "git tag v1.0",
+    "git branch -D old",
+    "git remote add x url",
+    "git config user.name x",
+    "git stash",
+])
+def test_writes_outside_the_worktree_are_suspicious(cmd: str) -> None:
+    assert is_suspicious_command(cmd, WT, TEMP)
+
+
 def test_suspicious_handles_unbalanced_quote_with_outside_path() -> None:
     assert is_suspicious_command("echo 'oops > /etc/passwd", WT, TEMP)
 

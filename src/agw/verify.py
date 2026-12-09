@@ -4,7 +4,6 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-import shlex
 import signal
 import subprocess
 import tempfile
@@ -12,6 +11,7 @@ import threading
 import time
 from typing import BinaryIO
 
+from agw import shellcmd
 from agw.models import (
     BLOCKED_ACTIONS, COMMAND_TRUNCATE, BRANCH_SWITCHED, DELETED_FILES, LARGE_DIFF, NO_ACCEPT, LARGE_DIFF_LINES, NO_CHANGES, NO_REPORT,
     OUT_OF_SCOPE_WRITE, OVERLAP, PATH_PARAM_KEYS, READ_MODE_CHANGES, READ_TOOLS, REPORT_MISMATCH,
@@ -227,13 +227,7 @@ def matches_scope(path: str, globs: list[str], worktree: str | None = None) -> b
 
 # ---- command heuristics --------------------------------------------------------------------------
 
-_GIT_STATE = re.compile(
-    r"\bgit\s+(-C\b|push|pull|commit|reset|checkout|switch|rebase|merge|stash|clean|branch|tag|worktree|remote|config)\b")
-_WRITE_INDICATOR = re.compile(
-    r"(>|\btee\b|\brm\b|\bmv\b|\bcp\b|\bsed\s+-i|\bchmod\b|\bchown\b|\bln\b|\btouch\b|\bmkdir\b|\brmdir\b"
-    r"|\binstall\b|\bdd\b)")
 _DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
-_REDIRECT_SPLIT = re.compile(r"[<>|;&]")
 
 
 def _one_line(text: str) -> str:
@@ -245,40 +239,25 @@ def _truncate(text: str, limit: int = COMMAND_TRUNCATE) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def _command_tokens(cmd: str) -> list[str]:
-    try:
-        raw = shlex.split(cmd)
-    except ValueError:
-        raw = cmd.split()
-    tokens: list[str] = []
-    for token in raw:
-        # Redirections glued to a path (`>/etc/x`, `2>/dev/null`) must still expose the path.
-        for piece in _REDIRECT_SPLIT.split(token):
-            piece = piece.lstrip("0123456789")      # fd numbers in `2>file`; spec strips leading digits
-            if piece:
-                tokens.append(piece)
-    return tokens
+def _outside(path: str, worktree: str, temp_root: str) -> bool:
+    candidate = os.path.expanduser(path)
+    if not os.path.isabs(candidate) and not _DRIVE.match(candidate):
+        candidate = os.path.join(worktree, candidate)
+    candidate = os.path.normpath(candidate)
+    if candidate == "/dev" or candidate.startswith("/dev/"):
+        return False
+    return not (path_within(candidate, worktree) or path_within(candidate, temp_root))
 
 
 def is_suspicious_command(cmd: str, worktree: str, temp_root: str) -> bool:
-    """Heuristic (spec section 9): state-changing git, or a write-looking command touching outside paths."""
-    if _GIT_STATE.search(cmd):
+    """Heuristic (spec section 9): state-changing git, or a write to a path outside the worktree and temp dir."""
+    found = shellcmd.effects(cmd)
+    if found.git_state:
         return True
-    if not _WRITE_INDICATOR.search(cmd):
-        return False
-    for token in _command_tokens(cmd):
-        if not (token.startswith(("/", "~")) or _DRIVE.match(token) or ".." in token):
-            continue
-        candidate = os.path.expanduser(token)
-        if not os.path.isabs(candidate):
-            candidate = os.path.join(worktree, candidate)
-        candidate = os.path.normpath(candidate)
-        if path_within(candidate, worktree) or path_within(candidate, temp_root):
-            continue
-        if candidate == "/dev" or candidate.startswith("/dev/"):
-            continue
-        return True
-    return False
+    targets = list(found.writes)
+    if found.writes_stdin_paths:
+        targets += [w for w in found.mentioned if w.startswith(("/", "~", ".."))]
+    return any(_outside(path, worktree, temp_root) for path in targets)
 
 
 # ---- flags --------------------------------------------------------------------------------------
