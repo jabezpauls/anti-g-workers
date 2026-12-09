@@ -613,7 +613,7 @@ def _execute(ctx: RunContext, task: Task, res: TaskResult, scratch: _Scratch, wt
 
     baseline = set(worktree_changes(wt, set()))
     accept = effective_accept(task, cfg)
-    brief = render_brief(task, ctx.taskset.context, wt, accept)
+    brief = render_brief(task, ctx.taskset.context, wt, accept, sandboxed=is_codex)
     _write_text(task_dir / "brief.md", brief)
 
     account: Account | None = None
